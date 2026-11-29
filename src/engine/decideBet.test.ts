@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import type {SimulationSettings} from '../types.ts';
-import {decideBet} from './DragonTigerEngine.ts';
+import {
+  decideBet,
+  DragonTigerEngine,
+  parseCsvRow,
+  parseTotalsBefore,
+} from './DragonTigerEngine.ts';
 
 function makeSettings(
   overrides?: Partial<SimulationSettings['safety']>,
@@ -161,4 +166,128 @@ test('exposure gap shrink check: skips bet when oversized fixedBet would increas
     10000
   );
   assert.equal(rejected, null);
+});
+
+test('exposure strategy places optional Tie bet when gap <= threshold and tieBetOnEqual is enabled', () => {
+  const tieDecision = decideBet(
+    {Dragon: 500, Tiger: 510, Tie: 0},
+    makeSettings({
+      strategy: 'exposure',
+      threshold: 50,
+      tieBetOnEqual: true,
+      tieBetAmount: 40,
+      maxTieBet: 100,
+    }),
+    10000
+  );
+  assert.ok(tieDecision);
+  assert.equal(tieDecision.side, 'Tie');
+  assert.equal(tieDecision.amount, 40);
+  assert.equal(tieDecision.reason, 'Equal, so Tie');
+});
+
+test('RFC-4180 CSV parser & userscript v3.3.0 7-column CSV import with commas inside quotes', () => {
+  const row = parseCsvRow(
+    '"12:34:56","R-42","Tiger","500","Exposure gap (Tiger)","D:1200 / T:400 / Tie:50","Accepted (Bal 1000->900, Tiger 400->500)"'
+  );
+  assert.equal(row.length, 7);
+  assert.equal(row[6], 'Accepted (Bal 1000->900, Tiger 400->500)');
+
+  const parsedTotals = parseTotalsBefore(row[5]);
+  assert.deepEqual(parsedTotals, {Dragon: 1200, Tiger: 400, Tie: 50});
+
+  const engine = new DragonTigerEngine();
+  const csv = [
+    '"time","roundId","side","amount","reason","totalsBefore","verification"',
+    '"12:34:56","R-42","Tiger","500","Dragon>Tiger gap","D:1200 / T:400 / Tie:50","Accepted (Bal 1000->900, Tiger 400->500)"',
+  ].join('\n');
+
+  const res = engine.importManualData(csv);
+  assert.equal(res.ok, true);
+
+  const snap = engine.getSnapshot();
+  assert.equal(snap.auditLog.length, 1);
+  assert.equal(snap.auditLog[0].roundId, 'R-42');
+  assert.equal(snap.auditLog[0].side, 'Tiger');
+  assert.equal(snap.auditLog[0].amount, 500);
+  assert.equal(snap.auditLog[0].exposureBefore, 800);
+  assert.equal(snap.auditLog[0].exposureAfter, 300);
+  assert.equal(snap.auditLog[0].reason, 'Dragon>Tiger gap');
+  assert.equal(
+    snap.auditLog[0].verification,
+    'Accepted (Bal 1000->900, Tiger 400->500)'
+  );
+});
+
+test('Live state roundId rollover records exposureHistory and resets round bet counters', () => {
+  const engine = new DragonTigerEngine();
+  engine.setMode('LIVE');
+
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      roundId: 'LIVE-100',
+      timer: 12,
+      balance: 5000,
+      dragonTotal: 1000,
+      tigerTotal: 200,
+      tieTotal: 50,
+      running: true,
+      dryRun: true,
+    })
+  );
+  engine.importManualData(
+    JSON.stringify({
+      type: 'bet',
+      roundId: 'LIVE-100',
+      side: 'Tiger',
+      amount: 400,
+      reason: 'Tiger lower',
+      verification: 'DRY-RUN',
+    })
+  );
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      roundId: 'LIVE-100',
+      timer: 4,
+      balance: 5000,
+      dragonTotal: 1000,
+      tigerTotal: 600,
+      tieTotal: 50,
+      running: true,
+      dryRun: true,
+    })
+  );
+
+  let snap = engine.getSnapshot();
+  assert.equal(snap.roundId, 'LIVE-100');
+  assert.equal(snap.botBetThisRound, 400);
+  assert.equal(snap.botBetsCountThisRound, 1);
+  assert.equal(snap.exposureHistory.length, 0);
+
+  // Rollover to LIVE-101
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      roundId: 'LIVE-101',
+      timer: 28,
+      balance: 5000,
+      dragonTotal: 100,
+      tigerTotal: 100,
+      tieTotal: 0,
+      running: true,
+      dryRun: true,
+    })
+  );
+
+  snap = engine.getSnapshot();
+  assert.equal(snap.roundId, 'LIVE-101');
+  assert.equal(snap.botBetThisRound, 0);
+  assert.equal(snap.botBetsCountThisRound, 0);
+  assert.equal(snap.exposureHistory.length, 1);
+  assert.equal(snap.exposureHistory[0].roundId, 'LIVE-100');
+  assert.equal(snap.exposureHistory[0].peakExposure, 800);
+  assert.equal(snap.exposureHistory[0].finalExposure, 400);
+  assert.equal(snap.exposureHistory[0].botBetTotal, 400);
 });

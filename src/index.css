@@ -93,7 +93,7 @@ body {
 #dashboard-root {
   position: fixed;
   inset: 0;
-  z-index: 25;
+  z-index: 10020;
   background:
     radial-gradient(circle at 12% 0%, rgba(56, 189, 248, 0.08), transparent 42%),
     radial-gradient(circle at 88% 10%, rgba(239, 68, 68, 0.07), transparent 38%),
@@ -981,7 +981,7 @@ body {
   position: fixed;
   top: 14px;
   left: 14px;
-  z-index: 30;
+  z-index: 10025;
   padding: 8px 14px;
   border-radius: 999px;
   border: 1px solid rgba(56, 189, 248, 0.45);

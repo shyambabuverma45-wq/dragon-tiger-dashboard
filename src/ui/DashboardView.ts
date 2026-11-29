@@ -259,7 +259,7 @@ export class DashboardView {
                 <button type="button" class="btn btn-accent" data-ref="setOriginBtn">Lock Origin</button>
               </div>
               <div class="origin-status" data-ref="originStatusEl">
-                Origin not locked. Incoming postMessage events are ignored until a valid http(s) origin is set.
+                Origin not locked. Incoming postMessage events are ignored until a valid http(s) origin is set. Userscript embeds this dashboard or opens it via &ldquo;Open in new tab&rdquo; if CSP blocks iframes.
               </div>
               <div class="bridge-cmds">
                 <button type="button" class="btn btn-xs btn-tie" data-ref="cmdStartBtn">Send START</button>
@@ -269,11 +269,11 @@ export class DashboardView {
               </div>
             </div>
             <div class="bridge-col">
-              <h3>Feed B · Manual State JSON or Audit CSV Import</h3>
+              <h3>Feed B · Manual State JSON or Userscript CSV Import</h3>
               <textarea
                 class="import-textarea"
                 rows="3"
-                placeholder='Paste state JSON {"timer":6,"balance":9500,"dragonTotal":1200,"tigerTotal":400,"tieTotal":50,"dryRun":true} or CSV rows time,roundId,side,amount,verification'
+                placeholder='Paste state JSON {"timer":6,"balance":9500,"dragonTotal":1200,"tigerTotal":400,"tieTotal":50,"dryRun":true} or userscript CSV (time,roundId,side,amount,reason,totalsBefore,verification)'
                 data-ref="manualImportTextarea"
                 aria-label="Manual state JSON or CSV import"
               ></textarea>
@@ -570,7 +570,7 @@ export class DashboardView {
     );
 
     // Live bridge actions
-    q('setOriginBtn')?.addEventListener('click', () => {
+    const lockOrigin = () => {
       const normalized = normalizeOrigin(this.originInput.value);
       const ok = this.engine.setLiveOrigin(this.originInput.value);
       if (ok) {
@@ -581,6 +581,13 @@ export class DashboardView {
         this.originStatusEl.textContent =
           'Invalid origin. Enter a full http:// or https:// origin (no wildcard *).';
         this.originStatusEl.className = 'origin-status text-red';
+      }
+    };
+    q('setOriginBtn')?.addEventListener('click', lockOrigin);
+    this.originInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        lockOrigin();
       }
     });
 
@@ -619,7 +626,6 @@ export class DashboardView {
     });
 
     this.xrBtn.addEventListener('click', () => {
-      this.setVisible(false);
       this.callbacks.onEnterXR?.();
     });
 
@@ -702,6 +708,11 @@ export class DashboardView {
 
   setXRSupported(supported: boolean): void {
     this.xrBtn.classList.toggle('hidden', !supported);
+  }
+
+  setXRBusy(busy: boolean): void {
+    this.xrBtn.disabled = busy;
+    this.xrBtn.textContent = busy ? 'Entering XR…' : 'Enter XR';
   }
 
   setVisible(visible: boolean, showReturnPill = true): void {
@@ -941,6 +952,9 @@ export class DashboardView {
       s.settings.safety.maxBetsPerRound
     );
     this.syncInputValue(this.inputMaxDailyLoss, s.settings.safety.maxDailyLoss);
+    this.inputLastN.max = isLive
+      ? '60'
+      : String(s.settings.bettingDurationSeconds);
     this.syncInputValue(this.inputLastN, s.settings.safety.lastNSeconds);
     this.syncInputValue(this.inputMinBalance, s.settings.safety.minBalance);
     this.syncInputValue(this.inputTieRefund, s.settings.safety.dtTieRefund);

@@ -79,7 +79,7 @@ export interface BotAuditEntry {
 }
 
 export interface RoundExposureRecord {
-  roundId: number;
+  roundId: number | string;
   winner: Side;
   peakExposure: number; // Max exposure without bot intervention
   finalExposure: number; // Exposure after bot intervention

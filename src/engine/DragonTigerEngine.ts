@@ -52,7 +52,7 @@ function sanitizeNonNeg(val: unknown, fallback = 0): number {
 
 function sanitizeText(val: unknown, maxLen = 64, fallback = ''): string {
   if (typeof val !== 'string') return fallback;
-  return val.replace(/[\r\n\t<>]/g, ' ').trim().slice(0, maxLen) || fallback;
+  return val.replace(/[\r\n\t\x00-\x1f\x7f]/g, ' ').trim().slice(0, maxLen) || fallback;
 }
 
 export function normalizeOrigin(input: string): string {
@@ -67,6 +67,53 @@ export function normalizeOrigin(input: string): string {
   } catch {
     return '';
   }
+}
+
+export function parseCsvRow(line: string): string[] {
+  const cells: string[] = [];
+  let current = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (i + 1 < line.length && line[i + 1] === '"') {
+          current += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      cells.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+export function parseTotalsBefore(cell: string): SideStakes | null {
+  if (!cell) return null;
+  const dMatch = cell.match(/\bD\s*:\s*\$?\s*([0-9]+(?:\.[0-9]+)?)/i);
+  const tMatch = cell.match(/\bT\s*:\s*\$?\s*([0-9]+(?:\.[0-9]+)?)/i);
+  const tieMatch = cell.match(/\bTie\s*:\s*\$?\s*([0-9]+(?:\.[0-9]+)?)/i);
+  if (!dMatch || !tMatch) return null;
+
+  const Dragon = Number(dMatch[1]);
+  const Tiger = Number(tMatch[1]);
+  const Tie = tieMatch ? Number(tieMatch[1]) : 0;
+  if (!Number.isFinite(Dragon) || !Number.isFinite(Tiger) || !Number.isFinite(Tie)) {
+    return null;
+  }
+  return {Dragon, Tiger, Tie};
 }
 
 /**
@@ -112,7 +159,7 @@ export function decideBet(
     const gap = Math.abs(netDragon - netTiger);
 
     if (gap <= safety.threshold) {
-      if (gap === 0 && safety.tieBetOnEqual) {
+      if (safety.tieBetOnEqual) {
         const rawTie = Math.min(
           Math.max(0, safety.tieBetAmount),
           Math.max(0, safety.maxTieBet),
@@ -125,8 +172,8 @@ export function decideBet(
             side: 'Tie',
             amount: tieAmt,
             reason: 'Equal, so Tie',
-            exposureBefore: 0,
-            exposureAfter: 0,
+            exposureBefore: Number(gap.toFixed(2)),
+            exposureAfter: Number(gap.toFixed(2)),
           };
         }
       }
@@ -287,6 +334,9 @@ export class DragonTigerEngine {
   private liveDryRun = true;
   private liveStatusText = 'Awaiting userscript feed';
   private liveExternalRoundId = 'LIVE-1';
+  private liveHasSeenState = false;
+  private liveLastExposure = 0;
+  private liveRoundBotBetTotal = 0;
   private liveMessageCount = 0;
   private liveTotals: SideStakes = {Dragon: 0, Tiger: 0, Tie: 0};
 
@@ -734,21 +784,44 @@ export class DragonTigerEngine {
     if (typeof data.statusText === 'string') {
       this.liveStatusText = sanitizeText(data.statusText, 96, 'Connected');
     }
+
+    const expNow = this.computeExposure(this.liveTotals);
     if (data.roundId !== undefined && data.roundId !== null) {
       const rid = sanitizeText(String(data.roundId), 32, this.liveExternalRoundId);
-      if (rid !== this.liveExternalRoundId) {
+      if (this.liveHasSeenState && rid !== this.liveExternalRoundId) {
+        this.exposureHistory.push({
+          roundId: this.liveExternalRoundId,
+          winner: 'Tie',
+          peakExposure: this.peakExposureThisRound,
+          finalExposure: this.liveLastExposure,
+          botBetTotal: this.liveRoundBotBetTotal,
+          tablePnL: 0,
+          houseAccountPnL: 0,
+          playersOnlyPnL: 0,
+        });
+        if (this.exposureHistory.length > 36) {
+          this.exposureHistory.shift();
+        }
+        this.botBetThisRound = 0;
+        this.botBetsCountThisRound = 0;
+        this.liveRoundBotBetTotal = 0;
         this.liveExternalRoundId = rid;
-        this.peakExposureThisRound = this.computeExposure(this.liveTotals);
+        this.peakExposureThisRound = expNow;
+      } else if (!this.liveHasSeenState) {
+        this.liveExternalRoundId = rid;
+        this.peakExposureThisRound = expNow;
       } else {
-        this.peakExposureThisRound = Math.max(
-          this.peakExposureThisRound,
-          this.computeExposure(this.liveTotals)
-        );
+        this.peakExposureThisRound = Math.max(this.peakExposureThisRound, expNow);
       }
       if (this.mode === 'LIVE') {
         this.roundId = rid;
       }
+    } else {
+      this.peakExposureThisRound = Math.max(this.peakExposureThisRound, expNow);
     }
+
+    this.liveHasSeenState = true;
+    this.liveLastExposure = expNow;
 
     if (data.settings && typeof data.settings === 'object') {
       const ext = data.settings as Record<string, unknown>;
@@ -775,9 +848,10 @@ export class DragonTigerEngine {
         ? sanitizeText(String(data.roundId), 32, this.liveExternalRoundId)
         : this.liveExternalRoundId;
     const time = sanitizeText(data.time, 24, formatTimeHMS(new Date()));
+    const reason = sanitizeText(data.reason, 64, 'Live bridge');
     const verification = sanitizeText(
       data.verification,
-      32,
+      96,
       this.liveDryRun ? 'dry-run' : 'live'
     );
 
@@ -788,6 +862,10 @@ export class DragonTigerEngine {
     };
     const after = this.computeExposure(simulatedAfterTotals);
 
+    this.botBetThisRound = Number((this.botBetThisRound + amount).toFixed(2));
+    this.botBetsCountThisRound += 1;
+    this.liveRoundBotBetTotal = Number((this.liveRoundBotBetTotal + amount).toFixed(2));
+
     this.auditCounter += 1;
     this.auditLog.unshift({
       id: `LIVE-${this.auditCounter}`,
@@ -797,7 +875,7 @@ export class DragonTigerEngine {
       amount,
       exposureBefore: before,
       exposureAfter: after,
-      reason: 'Live bridge',
+      reason,
       verification,
     });
     if (this.auditLog.length > 150) {
@@ -817,7 +895,7 @@ export class DragonTigerEngine {
       safetyUpdate.fixedBet = Math.max(0, ext.fixedBet);
     }
     if (typeof ext.betStep === 'number' && Number.isFinite(ext.betStep)) {
-      safetyUpdate.betStep = Math.max(0.01, ext.betStep);
+      safetyUpdate.betStep = Math.max(1, ext.betStep);
     }
     if (typeof ext.maxBetPerRound === 'number' && Number.isFinite(ext.maxBetPerRound)) {
       safetyUpdate.maxBetPerRound = Math.max(0, ext.maxBetPerRound);
@@ -829,7 +907,10 @@ export class DragonTigerEngine {
       safetyUpdate.maxDailyLoss = Math.max(1, ext.maxDailyLoss);
     }
     if (typeof ext.lastNSeconds === 'number' && Number.isFinite(ext.lastNSeconds)) {
-      safetyUpdate.lastNSeconds = Math.max(1, Math.round(ext.lastNSeconds));
+      safetyUpdate.lastNSeconds = Math.min(
+        60,
+        Math.max(1, Math.round(ext.lastNSeconds))
+      );
     }
     if (typeof ext.minBalance === 'number' && Number.isFinite(ext.minBalance)) {
       safetyUpdate.minBalance = Math.max(0, ext.minBalance);
@@ -921,7 +1002,7 @@ export class DragonTigerEngine {
       }
     }
 
-    // Try CSV audit-log import
+    // Try RFC-4180 CSV audit-log import
     const lines = trimmed
       .split(/\r?\n/)
       .map((l) => l.trim())
@@ -929,12 +1010,16 @@ export class DragonTigerEngine {
     let importedCount = 0;
 
     for (const line of lines) {
-      const cols = line.split(',').map((c) => c.trim());
+      const cols = parseCsvRow(line);
       if (cols.length < 4) continue;
       // Skip header row
-      if (cols[0].toLowerCase() === 'time' || cols[2].toLowerCase() === 'side') {
+      if (
+        cols[0].toLowerCase() === 'time' ||
+        cols[2].toLowerCase() === 'side'
+      ) {
         continue;
       }
+
       const time = sanitizeText(cols[0], 24, formatTimeHMS(new Date()));
       const roundId = sanitizeText(cols[1], 32, 'CSV');
       const sideRaw = cols[2];
@@ -945,21 +1030,40 @@ export class DragonTigerEngine {
       const amount = Number(cols[3]);
       if (!side || !Number.isFinite(amount) || amount <= 0) continue;
 
-      const hasExtCols = cols.length >= 6 && Number.isFinite(Number(cols[4])) && Number.isFinite(Number(cols[5]));
-      const exposureBefore = hasExtCols ? Math.max(0, Number(cols[4])) : 0;
-      const exposureAfter = hasExtCols ? Math.max(0, Number(cols[5])) : 0;
-      const reason =
-        cols.length >= 7 && !hasExtCols
-          ? 'Imported CSV'
-          : cols.length >= 7 && hasExtCols
-            ? sanitizeText(cols[6], 32, 'Imported CSV')
-            : 'Imported CSV';
-      const verification =
-        !hasExtCols && cols[4]
-          ? sanitizeText(cols[4], 32, 'csv')
-          : cols[7]
-            ? sanitizeText(cols[7], 32, 'csv')
-            : 'csv';
+      let exposureBefore = 0;
+      let exposureAfter = 0;
+      let reason = 'Imported CSV';
+      let verification = 'csv';
+
+      const parsedTotals = cols.length >= 6 ? parseTotalsBefore(cols[5]) : null;
+      const hasNumericExp =
+        cols.length >= 6 &&
+        !parsedTotals &&
+        cols[4] !== '' &&
+        cols[5] !== '' &&
+        Number.isFinite(Number(cols[4])) &&
+        Number.isFinite(Number(cols[5]));
+
+      if (parsedTotals) {
+        // Userscript v3.3.0 format: time,roundId,side,amount,reason,totalsBefore,verification
+        exposureBefore = this.computeExposure(parsedTotals);
+        const afterTotals: SideStakes = {
+          ...parsedTotals,
+          [side]: parsedTotals[side] + amount,
+        };
+        exposureAfter = this.computeExposure(afterTotals);
+        reason = sanitizeText(cols[4], 64, 'Imported CSV');
+        verification = sanitizeText(cols[6], 96, 'csv');
+      } else if (hasNumericExp) {
+        // Extended numeric format: time,roundId,side,amount,expBefore,expAfter[,reason,verification]
+        exposureBefore = Math.max(0, Number(cols[4]));
+        exposureAfter = Math.max(0, Number(cols[5]));
+        reason = cols[6] ? sanitizeText(cols[6], 64, 'Imported CSV') : 'Imported CSV';
+        verification = cols[7] ? sanitizeText(cols[7], 96, 'csv') : 'csv';
+      } else {
+        // Minimal format: time,roundId,side,amount[,verification]
+        verification = cols[4] ? sanitizeText(cols[4], 96, 'csv') : 'csv';
+      }
 
       this.auditCounter += 1;
       this.auditLog.unshift({
@@ -979,7 +1083,8 @@ export class DragonTigerEngine {
     if (importedCount === 0) {
       return {
         ok: false,
-        message: 'No valid CSV rows found (expected: time,roundId,side,amount,verification).',
+        message:
+          'No valid CSV rows found (supports userscript CSV time,roundId,side,amount,reason,totalsBefore,verification).',
       };
     }
     if (this.auditLog.length > 150) {
@@ -1117,8 +1222,10 @@ export class DragonTigerEngine {
       }
     }
     if (partial.lastNSeconds !== undefined && Number.isFinite(partial.lastNSeconds)) {
+      const maxLastN =
+        this.mode === 'LIVE' ? 60 : this.settings.bettingDurationSeconds;
       next.lastNSeconds = Math.min(
-        this.settings.bettingDurationSeconds,
+        maxLastN,
         Math.max(1, Math.round(partial.lastNSeconds))
       );
     }
@@ -1158,12 +1265,21 @@ export class DragonTigerEngine {
     this.cumulativeExposureWithBot = 0;
     this.dailyLossLimitHit = false;
     this.killEngaged = false;
-    if (this.botBalance <= this.settings.safety.minBalance) {
+    if (
+      this.mode === 'SIMULATION' &&
+      this.botBalance <= this.settings.safety.minBalance
+    ) {
       this.botBalance = STARTING_BOT_BALANCE;
     }
-    this.lowBalanceHalted = false;
-    this.botEnabled = true;
-    this.evaluateBot();
+    this.lowBalanceHalted =
+      this.mode === 'LIVE' &&
+      this.botBalance <= this.settings.safety.minBalance;
+    if (this.mode === 'SIMULATION') {
+      this.botEnabled = true;
+      this.evaluateBot();
+    } else {
+      this.botEnabled = this.liveRunning;
+    }
     this.emit();
   }
 
@@ -1178,6 +1294,9 @@ export class DragonTigerEngine {
     this.botStakes = {Dragon: 0, Tiger: 0, Tie: 0};
     this.botBetThisRound = 0;
     this.botBetsCountThisRound = 0;
+    this.liveHasSeenState = false;
+    this.liveLastExposure = 0;
+    this.liveRoundBotBetTotal = 0;
     this.peakExposureThisRound = 0;
     this.dailyTablePnL = 0;
     this.dailyHouseAccountPnL = 0;
