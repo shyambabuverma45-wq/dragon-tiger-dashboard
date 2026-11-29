@@ -1,0 +1,6 @@
+{
+  "name": "Dragon Tiger House Exposure Bot",
+  "description": "In-memory simulation dashboard and XR spatial risk desk for a Dragon Tiger House Exposure Balancing Bot with live table P&L, safety limits, fair RNG, exposure charting, and audit logs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
