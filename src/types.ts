@@ -43,6 +43,68 @@ export interface SimulationSettings {
   resultDurationSeconds: number;
 }
 
+export type SideBetKey =
+  | 'DragonBig'
+  | 'DragonSmall'
+  | 'TigerBig'
+  | 'TigerSmall'
+  | 'DragonOdd'
+  | 'DragonEven'
+  | 'TigerOdd'
+  | 'TigerEven'
+  | 'DragonRed'
+  | 'DragonBlack'
+  | 'TigerRed'
+  | 'TigerBlack'
+  | 'SuitedTie';
+
+export type SideBetStakes = Record<SideBetKey, number>;
+export type SideBetPayouts = Record<SideBetKey, number>;
+
+export interface SideBetSettings {
+  payouts: SideBetPayouts; // total-return multipliers (stake included)
+  sevenRefund: number; // 0..1 stake fraction returned on Big/Small when card is 7
+}
+
+export interface SideBetLineSnapshot {
+  key: SideBetKey;
+  label: string;
+  payout: number;
+  stake: number;
+  housePnLIfWins: number;
+  houseEdge: number; // expected edge at current payout; negative = player edge
+}
+
+export interface SideBetSettledLine {
+  key: SideBetKey;
+  label: string;
+  stake: number;
+  won: boolean;
+  push: boolean;
+  returned: number;
+  housePnL: number;
+}
+
+export interface SideBetRoundResult {
+  roundId: number | string;
+  lines: SideBetSettledLine[];
+  totalStake: number;
+  totalReturned: number;
+  housePnL: number;
+}
+
+export interface SideBetSnapshot {
+  available: boolean; // false in Live mode (35-market live tracker is shown instead)
+  settings: SideBetSettings;
+  stakes: SideBetStakes;
+  totalStake: number;
+  lines: SideBetLineSnapshot[];
+  lastResult: SideBetRoundResult | null;
+  dailyHousePnL: number;
+  dailyTurnover: number;
+  roundsSettled: number;
+}
+
 export interface SideStakes {
   Dragon: number;
   Tiger: number;
@@ -80,7 +142,7 @@ export interface BotAuditEntry {
 
 export interface RoundExposureRecord {
   roundId: number | string;
-  winner: Side;
+  winner: Side | 'Unknown';
   peakExposure: number; // Max exposure without bot intervention
   finalExposure: number; // Exposure after bot intervention
   botBetTotal: number;
@@ -90,7 +152,7 @@ export interface RoundExposureRecord {
 }
 
 export interface RoundResult {
-  roundId: number;
+  roundId: number | string;
   dragonCard: PlayingCard;
   tigerCard: PlayingCard;
   winner: Side;
@@ -116,6 +178,136 @@ export interface SideLiveRow {
 
 export type BotStatusKind = 'active' | 'armed' | 'off' | 'halted' | 'killed';
 
+export type RankKey =
+  | 'A'
+  | '2'
+  | '3'
+  | '4'
+  | '5'
+  | '6'
+  | '7'
+  | '8'
+  | '9'
+  | '10'
+  | 'J'
+  | 'Q'
+  | 'K';
+
+export type SideBetMarketKey =
+  | 'dragon.even'
+  | 'dragon.odd'
+  | 'dragon.red'
+  | 'dragon.black'
+  | 'tiger.even'
+  | 'tiger.odd'
+  | 'tiger.red'
+  | 'tiger.black'
+  | 'pair'
+  | `dragon.rank.${RankKey}`
+  | `tiger.rank.${RankKey}`;
+
+export type ExtendedSideBetMarketKey =
+  | SideBetMarketKey
+  | 'dragon.big'
+  | 'dragon.small'
+  | 'tiger.big'
+  | 'tiger.small'
+  | 'suitedTie';
+
+export type SideBetRankTotals = Record<RankKey, number | null>;
+
+export interface SideBetSideGroup {
+  big?: number | null;
+  small?: number | null;
+  even: number | null;
+  odd: number | null;
+  red: number | null;
+  black: number | null;
+  ranks: SideBetRankTotals;
+}
+
+export interface SideBetTotals {
+  dragon: SideBetSideGroup;
+  tiger: SideBetSideGroup;
+  pair: number | null;
+  suitedTie?: number | null;
+}
+
+export type MarketAvailabilityStatus =
+  | 'active'
+  | 'missing_selector'
+  | 'not_found'
+  | 'hidden'
+  | 'locked'
+  | 'invalid_value'
+  | 'stale';
+
+export interface MarketAvailabilityEntry {
+  available: boolean;
+  status: MarketAvailabilityStatus;
+  diagnostic?: string;
+  selector?: string;
+  payout?: number | null;
+}
+
+export type SideBetAvailability = Record<string, MarketAvailabilityEntry>;
+
+export type SideBetMarketPayouts = Record<string, number | null>;
+
+export interface SideBetSummary {
+  mainTotal: number;
+  sideBetTotal: number | null;
+  dragonSideTotal: number | null;
+  tigerSideTotal: number | null;
+  pairTotal: number | null;
+  suitedTieTotal?: number | null;
+  dragonRanksTotal: number | null;
+  tigerRanksTotal: number | null;
+  availableMarketCount: number;
+  totalMarketCount: number;
+  timestamp: number | null;
+  freshnessMs: number | null;
+  stale: boolean;
+}
+
+export interface SideBetRoundRecord {
+  roundId: number | string;
+  timestamp: number;
+  mainTotal: number;
+  sideBetTotal: number | null;
+  dragonSideTotal: number | null;
+  tigerSideTotal: number | null;
+  pairTotal: number | null;
+  dragonRanksTotal: number | null;
+  tigerRanksTotal: number | null;
+  availableMarketCount: number;
+  totals: SideBetTotals;
+}
+
+export interface AutoSetupReport {
+  timestamp: number;
+  found: string[];
+  missing: string[];
+  readOk: boolean;
+  readError: string[];
+  sideDetectedCount: number;
+  sideTotalCount: number;
+  sideMissing: string[];
+  mainFound: {
+    timer: boolean;
+    balance: boolean;
+    dragon: boolean;
+    tiger: boolean;
+    tie: boolean;
+    dragonBtn: boolean;
+    tigerBtn: boolean;
+    tieBtn: boolean;
+    amountInput?: boolean;
+    chips?: boolean;
+    confirmBtn?: boolean;
+  };
+}
+
 export interface LiveConnectionState {
   origin: string;
   originValid: boolean;
@@ -128,6 +320,16 @@ export interface LiveConnectionState {
   externalStatusText: string;
   externalRoundId: string;
   messageCount: number;
+  settingsSynced: boolean;
+  autoSetupReport: AutoSetupReport | null;
+}
+
+export interface LiveWizardTelemetry {
+  lastCoreChangeAt: number | null;
+  dryRunRoundsCompleted: number;
+  liveStarterCapActive: boolean;
+  starterCapAmount: number;
+  balanceVerificationError: string;
 }
 
 export interface SimulationSnapshot {
@@ -158,14 +360,24 @@ export interface SimulationSnapshot {
   dailyTablePnL: number;
   dailyHouseAccountPnL: number;
   dailyPlayersOnlyPnL: number;
+  dailyCombinedHousePnL: number;
   dailyLossUsed: number;
   cumulativeExposureWithoutBot: number;
   cumulativeExposureWithBot: number;
   settings: SimulationSettings;
   rows: SideLiveRow[];
   lastResult: RoundResult | null;
+  lastLiveResult: RoundResult | null;
   auditLog: BotAuditEntry[];
   exposureHistory: RoundExposureRecord[];
   lastPlayerBetFeed: string;
   live: LiveConnectionState;
+  liveWizard: LiveWizardTelemetry;
+  liveCards: { dragon: PlayingCard | null; tiger: PlayingCard | null };
+  sideBetTotals: SideBetTotals;
+  sideBetAvailability: SideBetAvailability;
+  sideBetPayouts: SideBetMarketPayouts;
+  sideBetSummary: SideBetSummary;
+  sideBetHistory: SideBetRoundRecord[];
+  sideBets: SideBetSnapshot;
 }

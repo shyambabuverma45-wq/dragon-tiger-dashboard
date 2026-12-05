@@ -1,8 +1,11 @@
 node_modules/
 build/
 dist/
+dev-dist/
+bun.lock
 coverage/
 .DS_Store
 *.log
 .env*
 !.env.example
+.agent-data/

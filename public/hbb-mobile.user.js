@@ -1,0 +1,1688 @@
+// ==UserScript==
+// @name         HBB Mobile Bridge (Dragon Tiger House Exposure Bot)
+// @namespace    hbb.local
+// @version      1.2.0
+// @description  Mobile-friendly userscript: reads main & side bet table totals from YOUR page, feeds the HBB dashboard, mirrors the bot strategy, Dry-run ON by default.
+// @match        https://YOUR-SITE.example/*
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @run-at       document-idle
+// @noframes
+// ==/UserScript==
+/*
+ * EDUCATIONAL / OWN-TABLE USE ONLY.
+ * Use only on a table or site you own or have written permission to automate,
+ * and follow local law and the site's rules. Edit the @match line above to your site.
+ * Safe defaults: every page load starts STOPPED and in DRY-RUN. LIVE needs a typed confirmation.
+ * Protocol: page -> dashboard {source:'HBB',type:'state'|'bet'}; dashboard -> page {source:'HBB-DASH',type:'start'|'stop'|'kill'|'settings'}.
+ */
+(function () {
+  'use strict';
+
+  // ---------- storage (GM with localStorage fallback) ----------
+  var KEY = 'hbb_mobile_v1';
+  function store(get, val) {
+    try {
+      if (typeof GM_getValue === 'function' && get) return GM_getValue(KEY, null);
+      if (typeof GM_setValue === 'function' && !get) return GM_setValue(KEY, val);
+    } catch (e) {}
+    try {
+      if (get) return localStorage.getItem(KEY);
+      localStorage.setItem(KEY, val);
+    } catch (e) {}
+    return null;
+  }
+
+  // ---------- pure core (also used by tests) ----------
+  var DEFAULT_SETTINGS = {
+    strategy: 'lowest', threshold: 0, fixedBet: 0, betStep: 1, maxBetPerRound: 1200, maxBetsPerRound: 1,
+    maxDailyLoss: 2500, lastNSeconds: 8, minBalance: 500, dtTieRefund: 0.5, tieBetOnEqual: false,
+    tieBetAmount: 50, maxTieBet: 200, payoutDragon: 2, payoutTiger: 2, payoutTie: 9
+  };
+
+  function parseNum(text) {
+    if (text == null) return null;
+    var s = String(text).trim().toLowerCase();
+    var mult = 1;
+    if (/\d\s*k\b/.test(s)) mult = 1e3; else if (/\d\s*m\b/.test(s)) mult = 1e6;
+    s = s.replace(/[^0-9.,\-]/g, '');
+    if (!/\d/.test(s)) return null;
+    if (s.indexOf(',') > -1 && s.indexOf('.') > -1) {
+      s = s.lastIndexOf(',') > s.lastIndexOf('.') ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
+    } else if (s.indexOf(',') > -1) {
+      s = /,\d{3}(,|$)/.test(s) ? s.replace(/,/g, '') : s.replace(',', '.');
+    }
+    var n = parseFloat(s);
+    return isFinite(n) ? n * mult : null;
+  }
+
+  function parseTimer(text) {
+    if (text == null) return null;
+    var m = String(text).match(/(\d{1,2}):(\d{2})/);
+    if (m) return Number(m[1]) * 60 + Number(m[2]);
+    var n = parseNum(text);
+    return n == null ? null : Math.max(0, Math.floor(n));
+  }
+
+  function floorStep(v, step) {
+    if (!isFinite(v) || !isFinite(step) || step <= 0) return 0;
+    var c = Math.floor((v + 1e-9) / step);
+    return c <= 0 ? 0 : Number((c * step).toFixed(6));
+  }
+
+  // Faithful port of decideBet() from the dashboard engine.
+  function decide(totals, st, balance, budget) {
+    var D = Math.max(0, isFinite(totals.Dragon) ? totals.Dragon : 0);
+    var T = Math.max(0, isFinite(totals.Tiger) ? totals.Tiger : 0);
+    var Tie = Math.max(0, isFinite(totals.Tie) ? totals.Tie : 0);
+    var step = isFinite(st.betStep) && st.betStep > 0 ? st.betStep : 1;
+    var minBal = isFinite(st.minBalance) && st.minBalance >= 0 ? st.minBalance : 0;
+    var avail = Math.max(0, (isFinite(balance) ? balance : 0) - minBal);
+    var cap = Math.max(0, budget !== undefined ? Math.min(st.maxBetPerRound, budget) : st.maxBetPerRound);
+    if (avail < step || cap < step) return null;
+
+    function tieBet(expo) {
+      if (!st.tieBetOnEqual) return null;
+      var amt = floorStep(Math.min(Math.max(0, st.tieBetAmount), Math.max(0, st.maxTieBet), cap, avail), step);
+      return amt >= step ? {side: 'Tie', amount: amt, reason: 'Equal, so Tie', exposureBefore: expo, exposureAfter: expo} : null;
+    }
+
+    if (st.strategy === 'exposure') {
+      var pD = st.payoutDragon, pT = st.payoutTiger;
+      if (!isFinite(pD) || !isFinite(pT) || pD <= 0 || pT <= 0) return null;
+      var pool = D + T + Tie, nD = pool - pD * D, nT = pool - pT * T, gap = Math.abs(nD - nT);
+      if (gap <= st.threshold) return tieBet(Number(gap.toFixed(2)));
+      var sideE = nD > nT ? 'Dragon' : 'Tiger';
+      var raw = st.fixedBet > 0 ? st.fixedBet : gap / (sideE === 'Dragon' ? pD : pT);
+      var amtE = floorStep(Math.min(raw, cap, avail), step);
+      if (amtE < step) return null;
+      var aD = D + (sideE === 'Dragon' ? amtE : 0), aT = T + (sideE === 'Tiger' ? amtE : 0), aP = aD + aT + Tie;
+      var gapAfter = Math.abs((aP - pD * aD) - (aP - pT * aT));
+      if (!(gapAfter < gap - 1e-9)) return null;
+      return {side: sideE, amount: amtE, reason: 'Exposure gap (' + sideE + ')', exposureBefore: Number(gap.toFixed(2)), exposureAfter: Number(gapAfter.toFixed(2))};
+    }
+
+    var diff = Math.abs(D - T);
+    if (D === T) return tieBet(0);
+    if (diff <= st.threshold) return null;
+    var side = D < T ? 'Dragon' : 'Tiger';
+    var rawL = st.fixedBet > 0 ? st.fixedBet : diff;
+    var amt = floorStep(Math.min(rawL, cap, avail), step);
+    if (amt < step) return null;
+    var xD = D + (side === 'Dragon' ? amt : 0), xT = T + (side === 'Tiger' ? amt : 0);
+    return {side: side, amount: amt, reason: side + ' lower', exposureBefore: Number(diff.toFixed(2)), exposureAfter: Number(Math.abs(xD - xT).toFixed(2))};
+  }
+
+  function sanitizeSettings(p, cur) {
+    var out = {}, k, num = ['threshold', 'fixedBet', 'betStep', 'maxBetPerRound', 'maxBetsPerRound', 'maxDailyLoss', 'lastNSeconds', 'minBalance', 'dtTieRefund', 'tieBetAmount', 'maxTieBet', 'payoutDragon', 'payoutTiger', 'payoutTie'];
+    for (k in cur) out[k] = cur[k];
+    if (!p || typeof p !== 'object') return out;
+    if (p.strategy === 'lowest' || p.strategy === 'exposure') out.strategy = p.strategy;
+    if (typeof p.tieBetOnEqual === 'boolean') out.tieBetOnEqual = p.tieBetOnEqual;
+    num.forEach(function (n) {
+      if (typeof p[n] === 'number' && isFinite(p[n]) && p[n] >= 0 && p[n] < 1e9) out[n] = p[n];
+    });
+    if (out.betStep <= 0) out.betStep = 1;
+    if (out.maxBetsPerRound < 1) out.maxBetsPerRound = 1;
+    out.maxBetsPerRound = Math.min(out.maxBetsPerRound, 20);
+    return out;
+  }
+
+  var RANK_LABELS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+  var SUIT_WORD_MAP = {
+    spade: '♠', spades: '♠',
+    heart: '♥', hearts: '♥',
+    diamond: '♦', diamonds: '♦',
+    club: '♣', clubs: '♣'
+  };
+  var SUIT_LETTER_MAP = {S: '♠', H: '♥', D: '♦', C: '♣'};
+
+  function rankFromToken(tok) {
+    if (!tok) return null;
+    var u = String(tok).toUpperCase();
+    if (u === 'A' || u === 'ACE') return 1;
+    if (u === 'J' || u === 'JACK') return 11;
+    if (u === 'Q' || u === 'QUEEN') return 12;
+    if (u === 'K' || u === 'KING') return 13;
+    if (/^(10|[2-9])$/.test(u)) return Number(u);
+    return null;
+  }
+
+  function suitFromSymbolOrWord(str) {
+    if (!str) return null;
+    var s = String(str);
+    if (s.indexOf('♠') > -1) return '♠';
+    if (s.indexOf('♥') > -1) return '♥';
+    if (s.indexOf('♦') > -1) return '♦';
+    if (s.indexOf('♣') > -1) return '♣';
+    var m = s.match(/(?:^|[^A-Za-z])(spades?|hearts?|diamonds?|clubs?)(?:$|[^A-Za-z])/i);
+    return m ? SUIT_WORD_MAP[m[1].toLowerCase()] : null;
+  }
+
+  function parseCardText(str) {
+    if (!str) return {rank: null, suit: null};
+    var s = String(str).trim();
+    if (!s) return {rank: null, suit: null};
+    var suit = suitFromSymbolOrWord(s);
+    var rank = null;
+    var m = s.match(/(?:^|[^A-Za-z0-9])(ace|jack|queen|king)(?:$|[^A-Za-z0-9])/i);
+    if (m) rank = rankFromToken(m[1]);
+    if (rank == null) {
+      m = s.match(/(?:^|[^A-Za-z0-9])(10|[2-9])(?:$|[^A-Za-z0-9])/);
+      if (m) rank = rankFromToken(m[1]);
+    }
+    if (rank == null) {
+      m = s.match(/(?:^|[^A-Za-z0-9])([AJQK])(?:$|[^A-Za-z0-9])/);
+      if (m) rank = rankFromToken(m[1]);
+    }
+    if (rank == null) {
+      m = s.match(/^[♠♥♦♣]?\s*([ajqk])\s*[♠♥♦♣]?$/i);
+      if (m) rank = rankFromToken(m[1]);
+    }
+    return {rank: rank, suit: suit};
+  }
+
+  function extractFilename(url) {
+    if (!url || typeof url !== 'string') return '';
+    var u = url.trim();
+    if (!u || /^data:/i.test(u) || u === 'none') return '';
+    var bg = u.match(/url\(\s*(['"]?)(.*?)\1\s*\)/i);
+    if (bg) u = bg[2].trim();
+    if (!u || /^data:/i.test(u)) return '';
+    u = u.split(/[?#]/)[0];
+    var slash = u.lastIndexOf('/');
+    var file = slash > -1 ? u.slice(slash + 1) : u;
+    return file.replace(/\.[A-Za-z0-9]{1,6}$/, '');
+  }
+
+  function parseCardFilename(url) {
+    var base = extractFilename(url);
+    if (!base) return {rank: null, suit: null};
+    var suit = suitFromSymbolOrWord(base);
+    var rank = null;
+    var m = base.match(/(?:^|[^A-Za-z0-9])(ace|jack|queen|king)(?:$|[^A-Za-z0-9])/i);
+    if (m) rank = rankFromToken(m[1]);
+    if (rank == null || suit == null) {
+      m = base.match(/(?:^|[^A-Za-z0-9])(10|[2-9]|[AJQKajqk])[_\-]?([SHDCshdc])(?:$|[^A-Za-z0-9])/);
+      if (m) {
+        if (rank == null) rank = rankFromToken(m[1]);
+        if (suit == null) suit = SUIT_LETTER_MAP[m[2].toUpperCase()] || null;
+      }
+    }
+    if (rank == null) {
+      m = base.match(/(?:^|[^A-Za-z0-9])(10|[2-9]|[AJQKajqk])(?:$|[^A-Za-z0-9])/);
+      if (m) rank = rankFromToken(m[1]);
+    }
+    return {rank: rank, suit: suit};
+  }
+
+  function parseCardClasses(clsStr) {
+    if (!clsStr || typeof clsStr !== 'string') return {rank: null, suit: null};
+    var tokens = clsStr.trim().split(/\s+/);
+    var rank = null, suit = null;
+    for (var i = 0; i < tokens.length; i++) {
+      var t = tokens[i];
+      if (!t) continue;
+      if (suit == null) suit = suitFromSymbolOrWord(t);
+      if (rank == null) {
+        var m = t.match(/(?:^|[-_])(ace|jack|queen|king)(?:$|[-_])/i);
+        if (m) rank = rankFromToken(m[1]);
+      }
+      if (rank == null) {
+        var m2 = t.match(/^(?:card|rank|val|value|num|dt)[-_]?(10|[2-9]|[ajqk])(?:$|[-_])/i);
+        if (m2) rank = rankFromToken(m2[1]);
+      }
+      if (rank == null) {
+        var m3 = t.match(/^(10|[2-9]|[AJQK])$/);
+        if (m3) rank = rankFromToken(m3[1]);
+      }
+    }
+    return {rank: rank, suit: suit};
+  }
+
+  function getCardAttr(el, name) {
+    if (!el || typeof el !== 'object') return '';
+    if (typeof el.getAttribute === 'function') {
+      var v = el.getAttribute(name);
+      if (v != null && v !== '') return String(v);
+    }
+    var prop = name === 'aria-label' ? 'ariaLabel' : name;
+    if (el[prop] != null && el[prop] !== '') return String(el[prop]);
+    if (el[name] != null && el[name] !== '') return String(el[name]);
+    return '';
+  }
+
+  function getCardClassStr(el) {
+    if (!el || typeof el !== 'object') return '';
+    if (typeof el.className === 'string') return el.className;
+    if (el.className && typeof el.className.baseVal === 'string') return el.className.baseVal;
+    return getCardAttr(el, 'class');
+  }
+
+  function collectCardNodes(root) {
+    var list = [root];
+    if (typeof root.querySelectorAll === 'function') {
+      try {
+        var found = root.querySelectorAll('*');
+        for (var i = 0; i < found.length && list.length < 25; i++) list.push(found[i]);
+        return list;
+      } catch (e) {}
+    }
+    var queue = Array.isArray(root.children) ? root.children.slice() : [];
+    while (queue.length && list.length < 25) {
+      var n = queue.shift();
+      if (n && typeof n === 'object') {
+        list.push(n);
+        if (Array.isArray(n.children)) {
+          for (var j = 0; j < n.children.length; j++) queue.push(n.children[j]);
+        }
+      }
+    }
+    return list;
+  }
+
+  function parseCard(el) {
+    if (!el || typeof el !== 'object') return null;
+    var rank = null, suit = null;
+    function apply(res) {
+      if (!res) return;
+      if (rank == null && res.rank != null) rank = res.rank;
+      if (suit == null && res.suit != null) suit = res.suit;
+    }
+
+    if (typeof el.textContent === 'string') apply(parseCardText(el.textContent));
+    if (rank != null && suit != null) return {rank: rank, suit: suit};
+
+    var nodes = collectCardNodes(el);
+
+    var attrNames = ['aria-label', 'title', 'alt'];
+    for (var i = 0; i < nodes.length; i++) {
+      for (var a = 0; a < attrNames.length; a++) {
+        var val = getCardAttr(nodes[i], attrNames[a]);
+        if (val) apply(parseCardText(val));
+        if (rank != null && suit != null) return {rank: rank, suit: suit};
+      }
+    }
+
+    for (var j = 0; j < nodes.length; j++) {
+      var node = nodes[j];
+      var src = getCardAttr(node, 'src');
+      if (src) apply(parseCardFilename(src));
+      if (rank != null && suit != null) return {rank: rank, suit: suit};
+      var bg = node.style && node.style.backgroundImage ? String(node.style.backgroundImage) : '';
+      if (!bg && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function' && typeof Element !== 'undefined' && node instanceof Element) {
+        try { bg = window.getComputedStyle(node).backgroundImage || ''; } catch (e) {}
+      }
+      if (bg && bg !== 'none') apply(parseCardFilename(bg));
+      if (rank != null && suit != null) return {rank: rank, suit: suit};
+    }
+
+    for (var k = 0; k < nodes.length; k++) {
+      var cls = getCardClassStr(nodes[k]);
+      if (cls) apply(parseCardClasses(cls));
+      if (rank != null && suit != null) return {rank: rank, suit: suit};
+    }
+
+    if (rank == null) return null;
+    return suit != null ? {rank: rank, suit: suit} : {rank: rank};
+  }
+
+  var SIDE_BET_BASE_SPECS = [
+    {key: 'dragon.even', group: 'dragon', label: 'Dragon Even'},
+    {key: 'dragon.odd', group: 'dragon', label: 'Dragon Odd'},
+    {key: 'dragon.red', group: 'dragon', label: 'Dragon Red'},
+    {key: 'dragon.black', group: 'dragon', label: 'Dragon Black'},
+    {key: 'tiger.even', group: 'tiger', label: 'Tiger Even'},
+    {key: 'tiger.odd', group: 'tiger', label: 'Tiger Odd'},
+    {key: 'tiger.red', group: 'tiger', label: 'Tiger Red'},
+    {key: 'tiger.black', group: 'tiger', label: 'Tiger Black'},
+    {key: 'pair', group: 'pair', label: 'Pair'}
+  ];
+
+  var SIDE_BET_EXTENDED_SPECS = [
+    {key: 'dragon.big', group: 'dragon', label: 'Dragon Big (8-K)'},
+    {key: 'dragon.small', group: 'dragon', label: 'Dragon Small (A-6)'},
+    {key: 'tiger.big', group: 'tiger', label: 'Tiger Big (8-K)'},
+    {key: 'tiger.small', group: 'tiger', label: 'Tiger Small (A-6)'},
+    {key: 'suitedTie', group: 'suited_tie', label: 'Suited Tie'}
+  ];
+
+  function createSideBetSelectorConfig() {
+    var list = [], i;
+    for (i = 0; i < SIDE_BET_BASE_SPECS.length; i++) {
+      list.push({
+        key: SIDE_BET_BASE_SPECS[i].key,
+        group: SIDE_BET_BASE_SPECS[i].group,
+        label: SIDE_BET_BASE_SPECS[i].label,
+        selector: '',
+        payoutSelector: '',
+        verified: false
+      });
+    }
+    for (i = 0; i < RANK_LABELS.length; i++) {
+      list.push({
+        key: 'dragon.rank.' + RANK_LABELS[i],
+        group: 'dragon_rank',
+        label: 'Dragon Rank ' + RANK_LABELS[i],
+        selector: '',
+        payoutSelector: '',
+        verified: false
+      });
+    }
+    for (i = 0; i < RANK_LABELS.length; i++) {
+      list.push({
+        key: 'tiger.rank.' + RANK_LABELS[i],
+        group: 'tiger_rank',
+        label: 'Tiger Rank ' + RANK_LABELS[i],
+        selector: '',
+        payoutSelector: '',
+        verified: false
+      });
+    }
+    return list;
+  }
+
+  function createExtendedSideBetSelectorConfig() {
+    return SIDE_BET_EXTENDED_SPECS.map(function (sp) {
+      return {
+        key: sp.key,
+        group: sp.group,
+        label: sp.label,
+        selector: '',
+        payoutSelector: '',
+        verified: false
+      };
+    });
+  }
+
+  var SIDE_BET_MARKET_KEYS = createSideBetSelectorConfig().map(function (s) { return s.key; });
+
+  function createEmptyRankTotals() {
+    var r = {}, i;
+    for (i = 0; i < RANK_LABELS.length; i++) r[RANK_LABELS[i]] = null;
+    return r;
+  }
+
+  function createEmptySideBetTotals() {
+    return {
+      dragon: {big: null, small: null, even: null, odd: null, red: null, black: null, ranks: createEmptyRankTotals()},
+      tiger: {big: null, small: null, even: null, odd: null, red: null, black: null, ranks: createEmptyRankTotals()},
+      pair: null,
+      suitedTie: null
+    };
+  }
+
+  function setSideBetValue(totals, key, val) {
+    if (key === 'pair') { totals.pair = val; return; }
+    if (key === 'suitedTie') { totals.suitedTie = val; return; }
+    var parts = key.split('.');
+    if (parts.length === 2 && (parts[0] === 'dragon' || parts[0] === 'tiger')) {
+      totals[parts[0]][parts[1]] = val;
+    } else if (parts.length === 3 && parts[1] === 'rank' && (parts[0] === 'dragon' || parts[0] === 'tiger')) {
+      totals[parts[0]].ranks[parts[2]] = val;
+    }
+  }
+
+  function parsePayout(text) {
+    if (text == null) return null;
+    var s = String(text).trim();
+    if (!s) return null;
+    var ratio = s.match(/(\d+(?:\.\d+)?)\s*:\s*1\b/);
+    if (ratio) {
+      var r = parseFloat(ratio[1]);
+      return isFinite(r) && r > 0 ? Number((r + 1).toFixed(4)) : null;
+    }
+    var n = parseNum(s);
+    return n != null && isFinite(n) && n > 0 ? Number(n.toFixed(4)) : null;
+  }
+
+  function isMarketElementAvailable(el, win) {
+    if (!el || typeof el !== 'object') {
+      return {available: false, status: 'not_found', diagnostic: 'Element missing from DOM'};
+    }
+    var hiddenAttr = getCardAttr(el, 'hidden');
+    var ariaHidden = getCardAttr(el, 'aria-hidden');
+    if (el.hidden === true || hiddenAttr === 'true' || hiddenAttr === '' && typeof el.hasAttribute === 'function' && el.hasAttribute('hidden') || ariaHidden === 'true') {
+      return {available: false, status: 'hidden', diagnostic: 'Market element is hidden'};
+    }
+    var disabledAttr = getCardAttr(el, 'disabled');
+    var ariaDisabled = getCardAttr(el, 'aria-disabled');
+    if (el.disabled === true || disabledAttr === 'true' || (typeof el.hasAttribute === 'function' && el.hasAttribute('disabled')) || ariaDisabled === 'true') {
+      return {available: false, status: 'locked', diagnostic: 'Market element is disabled'};
+    }
+    var cls = getCardClassStr(el).toLowerCase();
+    var stateAttr = (getCardAttr(el, 'data-state') + ' ' + getCardAttr(el, 'data-status')).toLowerCase();
+    var combinedFlags = cls + ' ' + stateAttr;
+    if (/\b(hidden|d-none|is-hidden|invisible)\b/.test(combinedFlags)) {
+      return {available: false, status: 'hidden', diagnostic: 'Market marked hidden via class/state'};
+    }
+    if (/\b(locked|disabled|unavailable|closed|suspended|inactive)\b/.test(combinedFlags)) {
+      return {available: false, status: 'locked', diagnostic: 'Market marked locked or unavailable'};
+    }
+    if (el.style) {
+      if (el.style.display === 'none' || el.style.visibility === 'hidden' || String(el.style.opacity) === '0') {
+        return {available: false, status: 'hidden', diagnostic: 'Market element hidden by inline style'};
+      }
+    }
+    if (win && typeof win.getComputedStyle === 'function' && typeof Element !== 'undefined' && el instanceof Element) {
+      try {
+        var cs = win.getComputedStyle(el);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0')) {
+          return {available: false, status: 'hidden', diagnostic: 'Market element hidden by computed style'};
+        }
+      } catch (e) {}
+    }
+    if (typeof el.getBoundingClientRect === 'function') {
+      try {
+        var rect = el.getBoundingClientRect();
+        var isJsdom = !!(win && win.navigator && /jsdom/i.test(String(win.navigator.userAgent || '')));
+        if (rect && (rect.width <= 0 || rect.height <= 0) && !isJsdom) {
+          return {available: false, status: 'hidden', diagnostic: 'Market element has zero rendered dimensions'};
+        }
+      } catch (e) {}
+    }
+    return {available: true, status: 'active', diagnostic: 'Verified active in DOM'};
+  }
+
+  function normalizeSelectorSpecs(config) {
+    var base = createSideBetSelectorConfig().concat(createExtendedSideBetSelectorConfig());
+    if (!config) return base;
+    if (Array.isArray(config)) {
+      var byKey = {};
+      for (var i = 0; i < config.length; i++) {
+        if (config[i] && config[i].key) byKey[config[i].key] = config[i];
+      }
+      return base.map(function (item) {
+        var ov = byKey[item.key];
+        if (!ov) return item;
+        return {
+          key: item.key,
+          group: item.group,
+          label: item.label,
+          selector: typeof ov.selector === 'string' ? ov.selector.trim() : '',
+          payoutSelector: typeof ov.payoutSelector === 'string' ? ov.payoutSelector.trim() : '',
+          verified: Boolean(ov.verified)
+        };
+      });
+    }
+    var selMap = (config.selectors && typeof config.selectors === 'object') ? config.selectors : config;
+    var payoutMap = (config.payoutSelectors && typeof config.payoutSelectors === 'object') ? config.payoutSelectors : {};
+    return base.map(function (item) {
+      var raw = selMap[item.key];
+      var selector = '';
+      var payoutSelector = typeof payoutMap[item.key] === 'string' ? payoutMap[item.key].trim() : '';
+      var verified = false;
+      if (typeof raw === 'string') {
+        selector = raw.trim();
+      } else if (raw && typeof raw === 'object') {
+        selector = typeof raw.selector === 'string' ? raw.selector.trim() : '';
+        if (typeof raw.payoutSelector === 'string') payoutSelector = raw.payoutSelector.trim();
+        verified = Boolean(raw.verified);
+      }
+      return {
+        key: item.key,
+        group: item.group,
+        label: item.label,
+        selector: selector,
+        payoutSelector: payoutSelector,
+        verified: verified
+      };
+    });
+  }
+
+  function readSideBets(selectorConfig, doc, win) {
+    var specs = normalizeSelectorSpecs(selectorConfig);
+    var totals = createEmptySideBetTotals();
+    var availability = {};
+    var payouts = {};
+    var diagnostics = [];
+    var availableCount = 0;
+    var baseKeySet = {};
+    for (var bk = 0; bk < SIDE_BET_MARKET_KEYS.length; bk++) baseKeySet[SIDE_BET_MARKET_KEYS[bk]] = true;
+
+    for (var i = 0; i < specs.length; i++) {
+      var spec = specs[i];
+      if (!spec.selector) {
+        availability[spec.key] = {
+          available: false,
+          status: 'missing_selector',
+          diagnostic: 'Selector not configured or not verified against real DOM',
+          payout: null
+        };
+        payouts[spec.key] = null;
+        continue;
+      }
+      var el = null;
+      var queryErr = false;
+      if (doc && typeof doc.querySelector === 'function') {
+        try {
+          el = doc.querySelector(spec.selector);
+        } catch (e) {
+          queryErr = true;
+        }
+      }
+      if (queryErr) {
+        availability[spec.key] = {
+          available: false,
+          status: 'not_found',
+          selector: spec.selector,
+          diagnostic: 'Invalid CSS selector syntax',
+          payout: null
+        };
+        payouts[spec.key] = null;
+        diagnostics.push(spec.label + ': invalid selector');
+        continue;
+      }
+      if (!el) {
+        availability[spec.key] = {
+          available: false,
+          status: 'not_found',
+          selector: spec.selector,
+          diagnostic: 'Selector not found in current DOM',
+          payout: null
+        };
+        payouts[spec.key] = null;
+        diagnostics.push(spec.label + ': not found');
+        continue;
+      }
+      var vis = isMarketElementAvailable(el, win);
+      if (!vis.available) {
+        availability[spec.key] = {
+          available: false,
+          status: vis.status,
+          selector: spec.selector,
+          diagnostic: vis.diagnostic,
+          payout: null
+        };
+        payouts[spec.key] = null;
+        diagnostics.push(spec.label + ': ' + vis.diagnostic);
+        continue;
+      }
+      var rawVal = (el.value !== undefined && el.tagName === 'INPUT') ? el.value : el.textContent;
+      var parsed = parseNum(rawVal);
+      if (parsed == null || !isFinite(parsed) || parsed < 0) {
+        availability[spec.key] = {
+          available: false,
+          status: 'invalid_value',
+          selector: spec.selector,
+          diagnostic: 'Could not parse non-negative bet total from element',
+          payout: null
+        };
+        payouts[spec.key] = null;
+        diagnostics.push(spec.label + ': invalid bet total');
+        continue;
+      }
+
+      var cleanVal = Number(parsed.toFixed(2));
+      var payoutVal = null;
+      if (spec.payoutSelector && doc && typeof doc.querySelector === 'function') {
+        try {
+          var pEl = doc.querySelector(spec.payoutSelector);
+          if (pEl) {
+            var pRaw = (pEl.value !== undefined && pEl.tagName === 'INPUT') ? pEl.value : pEl.textContent;
+            payoutVal = parsePayout(pRaw);
+          }
+        } catch (e) {}
+      }
+
+      setSideBetValue(totals, spec.key, cleanVal);
+      payouts[spec.key] = payoutVal;
+      availability[spec.key] = {
+        available: true,
+        status: 'active',
+        selector: spec.selector,
+        diagnostic: 'Active in DOM',
+        payout: payoutVal
+      };
+      if (baseKeySet[spec.key]) availableCount++;
+    }
+
+    return {
+      totals: totals,
+      availability: availability,
+      payouts: payouts,
+      availableCount: availableCount,
+      totalCount: SIDE_BET_MARKET_KEYS.length,
+      diagnostics: diagnostics,
+      readAt: Date.now()
+    };
+  }
+
+  // ---------- auto setup: find selectors by itself (pure DOM, unit-tested with jsdom) ----------
+  function cssEsc(x) { return (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(x) : String(x).replace(/[^\w-]/g, '\\$&'); }
+  function flat(x) { return String(x == null ? '' : x).replace(/\s+/g, ' ').trim(); }
+  function hintOf(el) {
+    if (!el || !el.getAttribute) return '';
+    return ((el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '') + ' ' + (el.getAttribute('data-testid') || '') + ' ' + (el.getAttribute('name') || '')).toLowerCase();
+  }
+  function ownText(el) {
+    var t = '', i, n = el.childNodes || [];
+    for (i = 0; i < n.length; i++) if (n[i].nodeType === 3) t += n[i].nodeValue;
+    return flat(t);
+  }
+  function isShown(el) {
+    try { var st = el.ownerDocument.defaultView.getComputedStyle(el); return st.display !== 'none' && st.visibility !== 'hidden'; } catch (e) { return true; }
+  }
+  function isNumText(t) { return t.length > 0 && t.length <= 16 && /^[^A-Za-z]*\d[\d.,\s]*[kKmM]?\s*[^A-Za-z\d]{0,3}$/.test(t); }
+
+  function cssPath(el, doc) {
+    function one(sel) { try { return doc.querySelector(sel); } catch (e) { return null; } }
+    if (el.id && doc.querySelectorAll('#' + cssEsc(el.id)).length === 1) return '#' + cssEsc(el.id);
+    var parts = [], cur = el;
+    for (var depth = 0; cur && cur.nodeType === 1 && depth < 6; depth++) {
+      var s = cur.tagName.toLowerCase();
+      var cls = (cur.className && typeof cur.className === 'string' ? cur.className.trim().split(/\s+/) : []).filter(function (c) { return /^[A-Za-z][\w-]{1,30}$/.test(c) && !/\d{3,}/.test(c); }).slice(0, 2);
+      if (cls.length) s += '.' + cls.map(cssEsc).join('.');
+      var sib = cur.parentElement ? Array.prototype.filter.call(cur.parentElement.children, function (n) { return n.tagName === cur.tagName; }) : [];
+      if (sib.length > 1) s += ':nth-of-type(' + (sib.indexOf(cur) + 1) + ')';
+      parts.unshift(s);
+      var cand = parts.join(' > ');
+      if (one(cand) === el) return cand;
+      cur = cur.parentElement;
+    }
+    return parts.join(' > ');
+  }
+
+  var SIDE_LABEL = {
+    Dragon: /^[^a-z\d]*(dragon|ड्रैगन)\b[^a-z]{0,12}$/i,
+    Tiger: /^[^a-z\d]*(tiger|टाइगर)\b[^a-z]{0,12}$/i,
+    Tie: /^[^a-z\d]*(tie|टाई)\b[^a-z]{0,12}$/i
+  };
+
+  function matchSideMarketText(txt) {
+    var t = flat(txt).toLowerCase();
+    if (!t || t.length > 36) return null;
+    if (/^(dragon|d)\s*big(\s*\(?8\s*[-–]\s*k\)?)?$/i.test(t)) return 'dragon.big';
+    if (/^(dragon|d)\s*small(\s*\(?a\s*[-–]\s*6\)?)?$/i.test(t)) return 'dragon.small';
+    if (/^(dragon|d)\s*(even|ev)$/i.test(t)) return 'dragon.even';
+    if (/^(dragon|d)\s*(odd|od)$/i.test(t)) return 'dragon.odd';
+    if (/^(dragon|d)\s*red$/i.test(t)) return 'dragon.red';
+    if (/^(dragon|d)\s*black$/i.test(t)) return 'dragon.black';
+    if (/^(tiger|t)\s*big(\s*\(?8\s*[-–]\s*k\)?)?$/i.test(t)) return 'tiger.big';
+    if (/^(tiger|t)\s*small(\s*\(?a\s*[-–]\s*6\)?)?$/i.test(t)) return 'tiger.small';
+    if (/^(tiger|t)\s*(even|ev)$/i.test(t)) return 'tiger.even';
+    if (/^(tiger|t)\s*(odd|od)$/i.test(t)) return 'tiger.odd';
+    if (/^(tiger|t)\s*red$/i.test(t)) return 'tiger.red';
+    if (/^(tiger|t)\s*black$/i.test(t)) return 'tiger.black';
+    if (/^(suited\s*tie|s\.?\s*tie)$/i.test(t)) return 'suitedTie';
+    if (/^(pair|dt\s*pair|dragon\s*tiger\s*pair|any\s*pair)$/i.test(t)) return 'pair';
+    var rm = t.match(/^(dragon|tiger)\s*(?:rank\s*)?(a|ace|[2-9]|10|j|jack|q|queen|k|king)$/i);
+    if (rm) {
+      var rk = rankFromToken(rm[2]);
+      if (rk != null) return rm[1].toLowerCase() + '.rank.' + RANK_LABELS[rk - 1];
+    }
+    return null;
+  }
+
+  function contextSideOf(el) {
+    var cur = el;
+    for (var d = 0; cur && d < 5; d++, cur = cur.parentElement) {
+      var h = hintOf(cur);
+      var hasD = /dragon/i.test(h);
+      var hasT = /tiger/i.test(h);
+      if (hasD && !hasT) return 'dragon';
+      if (hasT && !hasD) return 'tiger';
+    }
+    return null;
+  }
+
+  function autoDetect(doc) {
+    var res = {sel: {}, bet: {}, sideSel: {}, chips: '', found: [], sideFound: [], sideMissing: [], sideExtendedFound: [], sideExtendedMissing: [], missing: []};
+    if (!doc || !doc.body) return res;
+    var all = Array.prototype.filter.call(doc.body.querySelectorAll('*'), function (e) {
+      return !/^(SCRIPT|STYLE|NOSCRIPT|SVG|PATH|HEAD)$/i.test(e.tagName) && isShown(e);
+    });
+    var leaves = all.filter(function (e) { return e.children.length === 0; });
+    function put(group, key, el, why) {
+      var sel = cssPath(el, doc);
+      (group === 'sel' ? res.sel : res.bet)[key] = sel;
+      res.found.push({group: group, key: key, sel: sel, preview: flat(el.textContent || el.value || '').slice(0, 24), why: why || ''});
+    }
+
+    // 1) side labels
+    var labels = [];
+    all.forEach(function (e) {
+      var own = ownText(e), full = e.children.length === 0 ? flat(e.textContent) : '';
+      Object.keys(SIDE_LABEL).forEach(function (side) {
+        if ((own && own.length <= 26 && SIDE_LABEL[side].test(own)) || (full && full.length <= 26 && SIDE_LABEL[side].test(full))) labels.push({side: side, el: e});
+      });
+    });
+    function labelFor(side) { return labels.filter(function (l) { return l.side === side; }); }
+
+    function isRejectedNumericCandidate(el) {
+      var t = flat(el.textContent);
+      var ownParent = el.parentElement ? ownText(el.parentElement) : '';
+      var h = hintOf(el) + ' ' + hintOf(el.parentElement);
+      if (/[:x×%]/i.test(t)) return true;
+      if (/\b(player|players|user|users|online|people|person)\b/i.test(t + ' ' + ownParent + ' ' + h)) return true;
+      if (/\b(odds|payout|rate|ratio|multi|multiplier)\b/i.test(h + ' ' + ownParent)) return true;
+      var hasCurrency = /[₹$€£¥]/.test(t);
+      if (!hasCurrency && /^\s*\d{1,2}\.\d{2}\s*$/.test(t) && !/total|amount|stake|pool|sum|bet|balance|wallet|\bamt\b/.test(h)) {
+        return true;
+      }
+      return false;
+    }
+
+    function scoreTotal(el) {
+      if (isRejectedNumericCandidate(el)) return -99;
+      var t = flat(el.textContent), h = hintOf(el) + ' ' + hintOf(el.parentElement), sc = 0;
+      if (/total|amount|stake|pool|sum|bet|chip|coin|money|\bamt\b/.test(h)) sc += 3;
+      if (/\bodds\b|payout|rate|ratio|multi|player|user|count/.test(h)) sc -= 6;
+      if (/[:x×%]/i.test(t)) sc -= 6;
+      var v = parseNum(t);
+      if (v != null && v < 20 && /\.\d{1,2}$/.test(t)) sc -= 1;
+      return sc;
+    }
+    function numberNear(label, stopIfOther, maxDepth) {
+      var P = label.parentElement;
+      for (var d = 0; P && d < maxDepth; d++, P = P.parentElement) {
+        if (stopIfOther && labels.some(function (l) { return l.el !== label && l.side !== stopIfOther && P.contains(l.el); })) break;
+        var best = null, bestSc = -99;
+        Array.prototype.forEach.call(P.querySelectorAll('*'), function (e) {
+          if (e.children.length !== 0 || e === label || label.contains(e) || e.contains(label) || !isShown(e)) return;
+          var t = flat(e.textContent);
+          if (!isNumText(t) || parseNum(t) == null) return;
+          if (isRejectedNumericCandidate(e)) return;
+          var sc = scoreTotal(e);
+          if (sc > bestSc) { best = e; bestSc = sc; }
+        });
+        if (best && bestSc > -3) return best;
+      }
+      return null;
+    }
+
+    // 2) totals + bet buttons + cards
+    ['Dragon', 'Tiger', 'Tie'].forEach(function (side) {
+      var key = side.toLowerCase(), cands = labelFor(side), i, tot = null, lab = null;
+      for (i = 0; i < cands.length && !tot; i++) { tot = numberNear(cands[i].el, side, 4); if (tot) lab = cands[i].el; }
+      if (tot) put('sel', key, tot, 'next to "' + side + '"');
+      var host = lab || (cands[0] && cands[0].el);
+      if (host && side !== 'Tie') {
+        var n = host, clickable = null;
+        for (var d = 0; n && d < 4 && !clickable; d++, n = n.parentElement) {
+          if (/^(BUTTON|A)$/.test(n.tagName) || n.getAttribute('role') === 'button' || n.hasAttribute('onclick') || /btn|button|bet-?(area|zone|box|spot|cell)|click/.test(hintOf(n))) clickable = n;
+        }
+        put('bet', key + 'Btn', clickable || host, clickable ? 'clickable' : 'label itself');
+      } else if (host) {
+        var m = host, cl2 = null;
+        for (var e2 = 0; m && e2 < 4 && !cl2; e2++, m = m.parentElement) {
+          if (/^(BUTTON|A)$/.test(m.tagName) || m.getAttribute('role') === 'button' || m.hasAttribute('onclick') || /btn|button|bet-?(area|zone|box|spot|cell)|click/.test(hintOf(m))) cl2 = m;
+        }
+        put('bet', 'tieBtn', cl2 || host, cl2 ? 'clickable' : 'label itself');
+      }
+      var cardEl = null;
+      all.forEach(function (e) {
+        if (cardEl || !/card/.test(hintOf(e))) return;
+        var up = e, ok = false;
+        for (var k = 0; up && k < 4; k++, up = up.parentElement) if (hintOf(up).indexOf(key) > -1) ok = true;
+        if (ok && parseCard(e)) cardEl = e;
+      });
+      if (cardEl) put('sel', key + 'Card', cardEl, 'card');
+    });
+
+    // 3) timer
+    var bestT = null, bestTs = 0;
+    leaves.forEach(function (e) {
+      var t = flat(e.textContent), h = hintOf(e) + ' ' + hintOf(e.parentElement), sc = 0;
+      var hinted = /timer|countdown|count-down|clock|remain|time-?left|seconds|\bsec\b|\btime\b/.test(h);
+      if (/^\d{1,2}:\d{2}$/.test(t)) sc += 2; else if (/^\d{1,2}\s*s?$/.test(t) && hinted) sc += 1; else return;
+      if (hinted) sc += 4;
+      if (sc > bestTs) { bestT = e; bestTs = sc; }
+    });
+    if (bestT && bestTs >= 3) put('sel', 'timer', bestT, 'timer');
+    else if (bestT) put('sel', 'timer', bestT, 'timer (low confidence)');
+
+    // 4) balance
+    var bal = null;
+    leaves.forEach(function (e) {
+      if (bal) return;
+      var t = flat(e.textContent), h = hintOf(e) + ' ' + hintOf(e.parentElement);
+      if (isNumText(t) && parseNum(t) != null && /balance|wallet|\bbal\b|credit|funds/.test(h)) bal = e;
+    });
+    if (!bal) {
+      all.some(function (e) {
+        var o = ownText(e) || (e.children.length === 0 ? flat(e.textContent) : '');
+        if (o && o.length <= 20 && /^\W*(my\s+)?(balance|wallet|credits?|funds)\W*$/i.test(o)) { bal = numberNear(e, null, 3); return !!bal; }
+        return false;
+      });
+    }
+    if (bal) put('sel', 'balance', bal, 'balance');
+
+    // 5) round id (optional)
+    var rid = null;
+    leaves.some(function (e) {
+      var t = flat(e.textContent), h = hintOf(e) + ' ' + hintOf(e.parentElement);
+      if (/round|period|issue|game-?id|draw-?no|match-?id|table-?id|\bperiod\b/.test(h) && /\d{3,}/.test(t) && t.length <= 40) { rid = e; return true; }
+      return false;
+    });
+    if (!rid) all.some(function (e) { var o = ownText(e); if (/^round\W*#?\s*\d{2,}/i.test(o)) { rid = e; return true; } return false; });
+    if (rid) put('sel', 'roundId', rid, 'round');
+
+    // 6) bet controls: amount input, confirm button, chips
+    var inp = Array.prototype.filter.call(doc.querySelectorAll('input'), function (e) {
+      var ty = (e.getAttribute('type') || 'text').toLowerCase();
+      return /^(number|tel|text)$/.test(ty) && isShown(e) && /amount|stake|bet|wager|chip/.test(hintOf(e) + ' ' + (e.getAttribute('placeholder') || '').toLowerCase() + ' ' + (e.getAttribute('aria-label') || '').toLowerCase());
+    })[0];
+    if (inp) put('bet', 'amountInput', inp, 'amount input');
+    var conf = Array.prototype.filter.call(doc.querySelectorAll('button,[role=button],input[type=button],input[type=submit]'), function (e) {
+      return isShown(e) && /^(confirm( bet)?|place bet|bet now|confirm & bet|confirm and bet)$/i.test(flat(e.textContent || e.value));
+    })[0];
+    if (conf) put('bet', 'confirmBtn', conf, 'confirm');
+    if (!inp) {
+      var chips = {}, count = 0;
+      all.forEach(function (e) {
+        var t = flat(e.textContent);
+        if (!isNumText(t)) return;
+        var h = hintOf(e) + ' ' + hintOf(e.parentElement) + ' ' + hintOf(e.parentElement && e.parentElement.parentElement);
+        var v = parseNum(t);
+        if (/chip|coin|denom/.test(h) && v != null && v >= 1 && v <= 1e6 && !chips[v] && e.querySelectorAll('*').length <= 2) { chips[v] = cssPath(e, doc); count++; }
+      });
+      if (count >= 2) { res.chips = JSON.stringify(chips); res.found.push({group: 'bet', key: 'chips', sel: res.chips, preview: count + ' chips', why: 'chips'}); }
+    }
+
+    // 7) side-bet markets (35 base markets + 5 Big/Small/SuitedTie extended markets, verified before marking active)
+    var usedMainSels = {};
+    Object.keys(res.sel).forEach(function (k) { usedMainSels[res.sel[k]] = true; });
+    var sideCandidates = {};
+    function isExcludedSideContext(el) {
+      var cur = el;
+      for (var d = 0; cur && d < 4; d++, cur = cur.parentElement) {
+        if (/card|chip|coin|denom|timer|countdown|balance|wallet|header/.test(hintOf(cur))) return true;
+      }
+      return false;
+    }
+    function setSideCand(key, el) {
+      if (!key || !el || sideCandidates[key]) return;
+      var s = cssPath(el, doc);
+      if (s && !usedMainSels[s]) sideCandidates[key] = s;
+    }
+
+    // Pass 7a: explicit class/id/data-testid/name attributes on numeric elements
+    var sideHintSpecs = createSideBetSelectorConfig();
+    var extendedHintSpecs = createExtendedSideBetSelectorConfig();
+    var allSideSpecs = sideHintSpecs.concat(extendedHintSpecs);
+    all.forEach(function (e) {
+      if (e.children.length > 1 || isExcludedSideContext(e)) return;
+      var h = hintOf(e);
+      if (!h) return;
+      var numText = flat(e.textContent);
+      if (!isNumText(numText) || parseNum(numText) == null || isRejectedNumericCandidate(e)) return;
+      for (var sIdx = 0; sIdx < allSideSpecs.length; sIdx++) {
+        var sp = allSideSpecs[sIdx];
+        if (sideCandidates[sp.key]) continue;
+        if (sp.key === 'pair') {
+          if (/\bpair[-_]?(total|bet|amt|amount|stake|val)?\b/.test(h) && !/impair|repair/.test(h)) {
+            setSideCand('pair', e);
+          }
+        } else if (sp.key === 'suitedTie') {
+          if (/suited[-_.]*tie/.test(h)) {
+            setSideCand('suitedTie', e);
+          }
+        } else {
+          var pts = sp.key.split('.');
+          var sideRe = new RegExp('(?:^|[^a-z])' + pts[0] + '[-_.]*' + (pts.length === 3 ? 'rank[-_.]*' + pts[2] : pts[1]) + '(?:$|[^a-z0-9])', 'i');
+          if (sideRe.test(h)) setSideCand(sp.key, e);
+        }
+      }
+    });
+
+    function isSideSubLabel(el) {
+      var t = ownText(el) || (el.children.length === 0 ? flat(el.textContent) : '');
+      if (!t || t.length > 36) return false;
+      if (matchSideMarketText(t)) return true;
+      var low = t.toLowerCase().trim();
+      if (/^(big|small|even|odd|red|black)$/i.test(low)) return true;
+      var rk = t.replace(/^rank\s+/i, '').trim();
+      return rankFromToken(rk) != null;
+    }
+    function sideNumberNear(label) {
+      var P = label.parentElement;
+      for (var d = 0; P && d < 3; d++, P = P.parentElement) {
+        if (d > 0) {
+          var hasOtherSideLabel = Array.prototype.some.call(P.querySelectorAll('*'), function (other) {
+            return other !== label && !label.contains(other) && !other.contains(label) && isShown(other) && isSideSubLabel(other);
+          });
+          if (hasOtherSideLabel) break;
+        }
+        var best = null, bestSc = -99;
+        Array.prototype.forEach.call(P.querySelectorAll('*'), function (e) {
+          if (e.children.length !== 0 || e === label || label.contains(e) || e.contains(label) || !isShown(e)) return;
+          var t = flat(e.textContent);
+          if (!isNumText(t) || parseNum(t) == null) return;
+          if (isRejectedNumericCandidate(e)) return;
+          var sc = scoreTotal(e);
+          if (sc > bestSc) { best = e; bestSc = sc; }
+        });
+        if (best && bestSc > -3) return best;
+      }
+      return null;
+    }
+
+    // Pass 7b: visible text labels + nearby numeric stake element
+    all.forEach(function (e) {
+      if (isExcludedSideContext(e)) return;
+      var txt = ownText(e) || (e.children.length === 0 ? flat(e.textContent) : '');
+      if (!txt || txt.length > 36) return;
+      var directKey = matchSideMarketText(txt);
+      if (directKey && !sideCandidates[directKey]) {
+        var numEl = sideNumberNear(e);
+        if (numEl) setSideCand(directKey, numEl);
+        return;
+      }
+      var ctxSide = contextSideOf(e);
+      if (!ctxSide) return;
+      var low = txt.toLowerCase();
+      var subKey = null;
+      if (/^(big|small|even|odd|red|black)$/i.test(low)) {
+        subKey = ctxSide + '.' + low;
+      } else {
+        var rkToken = txt.replace(/^rank\s+/i, '').trim();
+        var rkNum = rankFromToken(rkToken);
+        if (rkNum != null) subKey = ctxSide + '.rank.' + RANK_LABELS[rkNum - 1];
+      }
+      if (subKey && !sideCandidates[subKey]) {
+        var valEl = sideNumberNear(e);
+        if (valEl) setSideCand(subKey, valEl);
+      }
+    });
+
+    // Verify every detected side-bet selector by actually reading its value first
+    var sideVerify = readSideBets({selectors: sideCandidates}, doc, doc.defaultView || null);
+    sideHintSpecs.forEach(function (sp) {
+      var av = sideVerify.availability[sp.key];
+      if (av && av.available && sideCandidates[sp.key]) {
+        var sel = sideCandidates[sp.key];
+        res.sideSel[sp.key] = sel;
+        var el = null;
+        try { el = doc.querySelector(sel); } catch (e) {}
+        res.sideFound.push({
+          group: 'side',
+          key: sp.key,
+          sel: sel,
+          preview: el ? flat(el.textContent || el.value || '').slice(0, 24) : '',
+          why: 'verified side bet'
+        });
+      } else {
+        res.sideMissing.push(sp.key);
+      }
+    });
+    extendedHintSpecs.forEach(function (sp) {
+      var av = sideVerify.availability[sp.key];
+      if (av && av.available && sideCandidates[sp.key]) {
+        var sel = sideCandidates[sp.key];
+        res.sideSel[sp.key] = sel;
+        var el = null;
+        try { el = doc.querySelector(sel); } catch (e) {}
+        res.sideExtendedFound.push({
+          group: 'side',
+          key: sp.key,
+          sel: sel,
+          preview: el ? flat(el.textContent || el.value || '').slice(0, 24) : '',
+          why: 'verified side bet'
+        });
+      } else {
+        res.sideExtendedMissing.push(sp.key);
+      }
+    });
+
+    ['timer', 'balance', 'dragon', 'tiger'].forEach(function (k) { if (!res.sel[k]) res.missing.push(k); });
+    return res;
+  }
+
+  function findLoginForm(doc) {
+    var pw = Array.prototype.filter.call(doc.querySelectorAll('input[type=password]'), isShown)[0];
+    if (!pw) return null;
+    var scope = pw.form || (pw.parentElement && pw.parentElement.parentElement && pw.parentElement.parentElement.parentElement) || doc.body;
+    var userEl = null;
+    Array.prototype.forEach.call(scope.querySelectorAll('input'), function (e) {
+      var ty = (e.getAttribute('type') || 'text').toLowerCase();
+      if (e !== pw && /^(text|email|tel|number)$/.test(ty) && isShown(e) && (pw.compareDocumentPosition(e) & 2)) userEl = e;
+    });
+    var btn = Array.prototype.filter.call(scope.querySelectorAll('button,input[type=submit],[role=button]'), function (e) {
+      var t = flat(e.textContent || e.value);
+      return isShown(e) && (e.getAttribute('type') === 'submit' || /^(log ?in|sign ?in|submit|enter|continue)$/i.test(t));
+    })[0] || null;
+    return {user: userEl, pass: pw, btn: btn};
+  }
+
+  var core = {
+    parseNum: parseNum,
+    parseTimer: parseTimer,
+    parseCard: parseCard,
+    parsePayout: parsePayout,
+    decide: decide,
+    sanitizeSettings: sanitizeSettings,
+    DEFAULT_SETTINGS: DEFAULT_SETTINGS,
+    RANK_LABELS: RANK_LABELS,
+    SIDE_BET_MARKET_KEYS: SIDE_BET_MARKET_KEYS,
+    SIDE_BET_EXTENDED_SPECS: SIDE_BET_EXTENDED_SPECS,
+    createSideBetSelectorConfig: createSideBetSelectorConfig,
+    createExtendedSideBetSelectorConfig: createExtendedSideBetSelectorConfig,
+    createEmptySideBetTotals: createEmptySideBetTotals,
+    isMarketElementAvailable: isMarketElementAvailable,
+    readSideBets: readSideBets,
+    autoDetect: autoDetect,
+    findLoginForm: findLoginForm,
+    cssPath: cssPath
+  };
+  if (typeof module !== 'undefined' && module.exports) { module.exports = core; }
+  if (typeof document === 'undefined' || typeof window === 'undefined' || !document.body) return;
+  if (window.__HBB_MOBILE__) return;
+  window.__HBB_MOBILE__ = true;
+
+  // ---------- config ----------
+  var SEL_KEYS = ['timer', 'balance', 'roundId', 'dragon', 'tiger', 'tie', 'dragonCard', 'tigerCard'];
+  var BET_KEYS = ['amountInput', 'dragonBtn', 'tigerBtn', 'tieBtn', 'confirmBtn'];
+  var SIDE_SPECS = createSideBetSelectorConfig().concat(createExtendedSideBetSelectorConfig());
+  // The dashboard Auto Setup Wizard rewrites the next line with your site and dashboard address.
+  var PRESET = {dashboardUrl: '', autoSetup: false}; // __HBB_PRESET__
+  var cfg = {dashboardUrl: PRESET.dashboardUrl, sel: {}, bet: {}, sideSel: {}, sidePayoutSel: {}, chips: '', settings: DEFAULT_SETTINGS, login: {enabled: false, user: '', pass: ''}};
+  try {
+    var saved = JSON.parse(store(true) || 'null');
+    if (saved && typeof saved === 'object') {
+      cfg.dashboardUrl = String(saved.dashboardUrl || PRESET.dashboardUrl || '');
+      if (saved.login && typeof saved.login === 'object') {
+        cfg.login = {enabled: saved.login.enabled === true, user: String(saved.login.user || '').slice(0, 120), pass: String(saved.login.pass || '').slice(0, 200)};
+      }
+      cfg.sel = saved.sel || {}; cfg.bet = saved.bet || {};
+      cfg.sideSel = (saved.sideSel && typeof saved.sideSel === 'object') ? saved.sideSel : {};
+      cfg.sidePayoutSel = (saved.sidePayoutSel && typeof saved.sidePayoutSel === 'object') ? saved.sidePayoutSel : {};
+      cfg.chips = String(saved.chips || '');
+      cfg.settings = sanitizeSettings(saved.settings, DEFAULT_SETTINGS);
+    }
+  } catch (e) {}
+  function save() { store(false, JSON.stringify(cfg)); }
+
+  // runtime state (never persisted: every load is STOPPED + DRY-RUN)
+  var rt = {running: false, dryRun: true, killed: false, status: 'Stopped', msgs: 0, lastTimer: null, roundId: 1,
+    round: {id: null, bets: 0, spent: 0, own: {Dragon: 0, Tiger: 0, Tie: 0}, staleSig: null},
+    last: null, lastSide: null, busy: false, win: null, pick: null, log: []};
+  var day = (function () {
+    var k = new Date().toDateString(), d = null;
+    try { d = JSON.parse(sessionStorage.getItem('hbb_day') || 'null'); } catch (e) {}
+    return d && d.k === k ? d : {k: k, start: null};
+  })();
+
+  function log(m) { rt.log.unshift(new Date().toTimeString().slice(0, 8) + ' ' + m); rt.log.length = Math.min(rt.log.length, 40); }
+  function dashOrigin() { try { return new URL(cfg.dashboardUrl).origin; } catch (e) { return ''; } }
+  function q(sel) { try { return sel ? document.querySelector(sel) : null; } catch (e) { return null; } }
+  function fmtCard(c) { return c ? RANK_LABELS[c.rank - 1] + (c.suit || '') : 'not found'; }
+  function cardSig(d, t) { return d && t ? d.rank + (d.suit || '') + '|' + t.rank + (t.suit || '') : null; }
+
+  // ---------- read page ----------
+  function readPage() {
+    var out = {ok: true, err: [], timer: null, balance: null, dragon: null, tiger: null, tie: 0, roundRaw: null, dragonCard: null, tigerCard: null};
+    function txt(k) { var el = q(cfg.sel[k]); return el ? (el.value !== undefined && el.tagName === 'INPUT' ? el.value : el.textContent) : null; }
+    out.timer = parseTimer(txt('timer')); out.balance = parseNum(txt('balance'));
+    out.dragon = parseNum(txt('dragon')); out.tiger = parseNum(txt('tiger'));
+    var tie = parseNum(txt('tie')); out.tie = tie == null ? 0 : tie;
+    out.roundRaw = txt('roundId');
+    out.dragonCard = cfg.sel.dragonCard ? parseCard(q(cfg.sel.dragonCard)) : null;
+    out.tigerCard = cfg.sel.tigerCard ? parseCard(q(cfg.sel.tigerCard)) : null;
+    ['timer', 'balance', 'dragon', 'tiger'].forEach(function (k) { if (out[k] == null) { out.ok = false; out.err.push(k); } });
+    return out;
+  }
+
+  // ---------- bridge ----------
+  function target() {
+    if (rt.win && !rt.win.closed) return rt.win;
+    return ui.frame && ui.frame.contentWindow;
+  }
+  function send(msg) {
+    var t = target(), o = dashOrigin();
+    if (!t || !o) return false;
+    msg.source = 'HBB';
+    try { t.postMessage(msg, o); return true; } catch (e) { return false; }
+  }
+  window.addEventListener('message', function (ev) {
+    var o = dashOrigin();
+    if (!o || ev.origin !== o || ev.source !== target()) return;
+    var d = ev.data;
+    if (!d || d.source !== 'HBB-DASH') return;
+    if (d.type === 'settings') {
+      cfg.settings = sanitizeSettings(d.payload, cfg.settings);
+      save();
+      log('Settings received');
+      if (lastAutoSetupReport && !rt.reportSentToDash) {
+        if (send(lastAutoSetupReport)) rt.reportSentToDash = true;
+      }
+    }
+    else if (d.type === 'start') { if (!rt.killed) { rt.running = true; log('START from dashboard'); } else log('START ignored: killed'); }
+    else if (d.type === 'stop') { rt.running = false; log('STOP from dashboard'); }
+    else if (d.type === 'kill') { kill('dashboard'); }
+    render();
+  });
+  function kill(why) { rt.killed = true; rt.running = false; rt.dryRun = true; log('KILL (' + why + ')'); }
+
+  // ---------- betting ----------
+  function setInput(el, v) {
+    var proto = Object.getPrototypeOf(el), desc = Object.getOwnPropertyDescriptor(proto, 'value');
+    if (desc && desc.set) desc.set.call(el, String(v)); else el.value = String(v);
+    el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true}));
+  }
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  async function placeLive(side, amount) {
+    var btn = q(cfg.bet[side.toLowerCase() + 'Btn']), confirm = cfg.bet.confirmBtn ? q(cfg.bet.confirmBtn) : null;
+    if (!btn) throw new Error('side button missing');
+    if (cfg.bet.confirmBtn && !confirm) throw new Error('confirm button missing');
+    var input = q(cfg.bet.amountInput);
+    if (input) setInput(input, amount);
+    else {
+      var chips; try { chips = JSON.parse(cfg.chips || '{}'); } catch (e) { chips = {}; }
+      var vals = Object.keys(chips).map(Number).filter(function (n) { return n > 0; }).sort(function (a, b) { return b - a; });
+      if (!vals.length) throw new Error('no amount input or chips configured');
+      var left = amount, clicks = 0;
+      for (var i = 0; i < vals.length; i++) {
+        var chip = q(chips[vals[i]]);
+        if (!chip) throw new Error('chip ' + vals[i] + ' missing');
+        while (left >= vals[i] - 1e-9 && clicks < 60) { chip.click(); left -= vals[i]; clicks++; await wait(60); }
+      }
+      if (left > 1e-9 || clicks >= 60) throw new Error('cannot compose amount ' + amount + ' from chips');
+    }
+    await wait(120); btn.click();
+    if (confirm) { await wait(150); confirm.click(); }
+  }
+
+  async function tick() {
+    var p = readPage(), now = Date.now();
+    // round tracking
+    var rid = p.roundRaw && String(p.roundRaw).trim() ? String(p.roundRaw).trim().slice(0, 40) : null;
+    if (!rid) {
+      if (rt.lastTimer != null && p.timer != null && p.timer > rt.lastTimer + 5) rt.roundId++;
+      rid = String(rt.roundId);
+    }
+    rt.lastTimer = p.timer;
+    var prevRoundId = rt.round.id;
+    var rawSig = cardSig(p.dragonCard, p.tigerCard);
+    if (rt.round.id !== rid) {
+      rt.round = {id: rid, bets: 0, spent: 0, own: {Dragon: 0, Tiger: 0, Tie: 0}, staleSig: prevRoundId !== null ? rawSig : null};
+      rt.lastSide = null;
+    }
+    var cardsFresh = !!(p.dragonCard && p.tigerCard);
+    if (cardsFresh && rt.round.staleSig && rawSig === rt.round.staleSig) {
+      cardsFresh = false;
+    } else if (cardsFresh && rt.round.staleSig && rawSig !== rt.round.staleSig) {
+      rt.round.staleSig = null;
+    }
+    var sendDragonCard = cardsFresh ? p.dragonCard : null;
+    var sendTigerCard = cardsFresh ? p.tigerCard : null;
+    var sideRead = readSideBets({selectors: cfg.sideSel, payoutSelectors: cfg.sidePayoutSel}, document, window);
+    rt.lastSide = sideRead;
+    // daily loss
+    if (p.balance != null) {
+      if (day.start == null) day.start = p.balance;
+      try { sessionStorage.setItem('hbb_day', JSON.stringify(day)); } catch (e) {}
+    }
+    var loss = p.balance != null && day.start != null ? Math.max(0, day.start - p.balance) : 0;
+    var S = cfg.settings;
+    rt.status = rt.killed ? 'KILLED' : !p.ok ? 'Selector error: ' + p.err.join(',') : rt.running ? (rt.dryRun ? 'Running (dry-run)' : 'LIVE running') : 'Stopped';
+    var tot = p.ok ? {Dragon: p.dragon, Tiger: p.tiger, Tie: p.tie} : {Dragon: 0, Tiger: 0, Tie: 0};
+    rt.last = {p: p, loss: loss, cards: cardsFresh ? {dragon: sendDragonCard, tiger: sendTigerCard} : null};
+    var connOk = !!(dashOrigin() && target());
+    var liveReport = buildLiveAutoSetupSummary(p, sideRead);
+    send({
+      type: 'state',
+      timestamp: now,
+      roundId: rid,
+      timer: p.timer || 0,
+      balance: p.balance || 0,
+      dragonTotal: tot.Dragon,
+      tigerTotal: tot.Tiger,
+      tieTotal: tot.Tie,
+      running: rt.running && !rt.killed && p.ok,
+      dryRun: rt.dryRun,
+      statusText: rt.status.slice(0, 90),
+      dragonCard: sendDragonCard,
+      tigerCard: sendTigerCard,
+      sideBetTotals: sideRead.totals,
+      marketAvailability: sideRead.availability,
+      sideBetPayouts: sideRead.payouts,
+      autoSetupReport: liveReport,
+      freshnessMs: Math.max(0, Date.now() - sideRead.readAt),
+      connectionStatus: connOk ? 'connected' : 'awaiting_dashboard'
+    });
+    if (lastAutoSetupReport && !rt.reportSentToDash && connOk) {
+      if (send(lastAutoSetupReport)) rt.reportSentToDash = true;
+    }
+    rt.msgs++;
+    // decision
+    if (rt.running && !rt.killed && p.ok && !rt.busy && p.timer > 0 && p.timer <= S.lastNSeconds) {
+      if (loss >= S.maxDailyLoss) { rt.running = false; log('Daily loss limit reached: stopped'); render(); return; }
+      if (rt.round.bets >= S.maxBetsPerRound) return;
+      var players = {Dragon: Math.max(0, tot.Dragon - rt.round.own.Dragon), Tiger: Math.max(0, tot.Tiger - rt.round.own.Tiger), Tie: Math.max(0, tot.Tie - rt.round.own.Tie)};
+      var dec = decide(players, S, p.balance, S.maxBetPerRound - rt.round.spent);
+      if (!dec) return;
+      rt.busy = true;
+      try {
+        var verification = 'dry-run';
+        if (!rt.dryRun) {
+          await placeLive(dec.side, dec.amount);
+          await wait(900);
+          var after = parseNum((q(cfg.sel.balance) || {}).textContent);
+          var dropped = after != null && p.balance - after >= dec.amount * 0.99;
+          verification = dropped ? 'live-verified' : 'live-unverified';
+          if (!dropped) { rt.running = false; log('Balance did not drop: STOPPED, check manually'); }
+        }
+        rt.round.bets++; rt.round.spent += dec.amount; rt.round.own[dec.side] += dec.amount;
+        log((rt.dryRun ? '[dry] ' : '[LIVE] ') + dec.side + ' ' + dec.amount + ' (' + dec.reason + ')');
+        send({type: 'bet', side: dec.side, amount: dec.amount, roundId: rid, time: new Date().toTimeString().slice(0, 8), reason: dec.reason, verification: verification});
+      } catch (e) {
+        rt.running = false; log('Bet failed: ' + (e && e.message) + ' (stopped)');
+      } finally { rt.busy = false; }
+    }
+    render();
+  }
+
+  // ---------- selector picker ----------
+  function selectorFor(el) { return cssPath(el, document); }
+  document.addEventListener('click', function (e) {
+    if (!rt.pick) return;
+    if (ui.host.contains(e.target) || e.composedPath().indexOf(ui.host) > -1) return;
+    e.preventDefault(); e.stopPropagation();
+    var s = selectorFor(e.target), k = rt.pick;
+    rt.pick = null;
+    var grp = k.group === 'sel' ? cfg.sel : k.group === 'side' ? cfg.sideSel : k.group === 'sidePayout' ? cfg.sidePayoutSel : cfg.bet;
+    grp[k.key] = s; save();
+    ui.sheet.style.display = 'flex'; log('Picked ' + k.key + ': ' + s); render(true);
+  }, true);
+
+  // ---------- UI (Shadow DOM, mobile first) ----------
+  var ui = {};
+  function buildUI() {
+    var host = document.createElement('div');
+    host.style.cssText = 'all:initial;position:fixed;z-index:2147483647;right:0;bottom:0;';
+    var root = host.attachShadow({mode: 'open'});
+    root.innerHTML = '<style>' +
+      '*{box-sizing:border-box;font-family:system-ui,sans-serif}' +
+      '.fab{position:fixed;right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));width:52px;height:52px;border-radius:50%;border:2px solid #38bdf8;background:#0e131e;color:#f1f5f9;font-weight:700;font-size:13px}' +
+      '.dot{position:absolute;top:4px;right:4px;width:12px;height:12px;border-radius:50%;background:#64748b}' +
+      '.sheet{position:fixed;left:0;right:0;bottom:0;height:88vh;max-height:88vh;display:none;flex-direction:column;background:#070a10;color:#f1f5f9;border-top:2px solid #38bdf8;border-radius:16px 16px 0 0;padding-bottom:env(safe-area-inset-bottom,0px)}' +
+      '.bar{display:flex;gap:6px;padding:10px;border-bottom:1px solid #1e293b;align-items:center}.bar b{flex:1;font-size:14px}' +
+      '.tabs{display:flex}.tabs button{flex:1;padding:12px 4px;background:none;border:0;border-bottom:3px solid transparent;color:#94a3b8;font-size:14px}.tabs button.on{color:#fff;border-color:#38bdf8}' +
+      '.body{flex:1;overflow:auto;padding:12px;-webkit-overflow-scrolling:touch}' +
+      'button.b{min-height:44px;padding:0 14px;border-radius:10px;border:1px solid #334155;background:#141b29;color:#f1f5f9;font-size:14px}' +
+      'button.kill{background:#b91c1c;border-color:#ef4444;font-weight:700;width:100%;min-height:56px;font-size:17px;margin:8px 0}' +
+      'button.go{background:#047857;border-color:#10b981}.row{display:flex;gap:8px;margin:8px 0}.row>*{flex:1}' +
+      'input,textarea{width:100%;min-height:40px;padding:8px;border-radius:8px;border:1px solid #334155;background:#0e131e;color:#f1f5f9;font-size:14px}' +
+      'label{display:block;font-size:12px;color:#94a3b8;margin-top:10px}.sf{display:flex;gap:6px}.sf input{flex:1}.sf button{min-height:40px}' +
+      '.card{background:#0e131e;border:1px solid #1e293b;border-radius:10px;padding:10px;margin:8px 0;font-size:13px;line-height:1.5}' +
+      '.warn{background:#7f1d1d;border-color:#ef4444}.ok{color:#34d399}.mono{font-family:ui-monospace,monospace;font-size:12px;white-space:pre-wrap;word-break:break-all}' +
+      'iframe{width:100%;height:100%;min-height:60vh;border:1px solid #1e293b;border-radius:10px;background:#000}' +
+      '@media(prefers-reduced-motion:reduce){*{transition:none!important}}</style>' +
+      '<button class="fab" aria-label="Open HBB panel">HBB<span class="dot"></span></button>' +
+      '<div class="sheet" role="dialog" aria-label="HBB panel"><div class="bar"><b>HBB Mobile <span data-k="mode"></span></b><button class="b" data-a="close">Close</button></div>' +
+      '<div class="tabs"><button data-t="ctl" class="on">Control</button><button data-t="set">Setup</button><button data-t="dash">Dashboard</button></div>' +
+      '<div class="body" data-p="ctl"></div><div class="body" data-p="set" style="display:none"></div><div class="body" data-p="dash" style="display:none"></div></div>';
+    document.body.appendChild(host);
+    ui.host = host; ui.root = root; ui.sheet = root.querySelector('.sheet'); ui.fab = root.querySelector('.fab'); ui.dot = root.querySelector('.dot');
+    ui.p = {ctl: root.querySelector('[data-p=ctl]'), set: root.querySelector('[data-p=set]'), dash: root.querySelector('[data-p=dash]')};
+    ui.tab = 'ctl';
+    ui.fab.onclick = function () { ui.sheet.style.display = 'flex'; render(true); };
+    root.querySelector('[data-a=close]').onclick = function () { ui.sheet.style.display = 'none'; };
+    Array.prototype.forEach.call(root.querySelectorAll('[data-t]'), function (b) {
+      b.onclick = function () { ui.tab = b.getAttribute('data-t'); render(true); };
+    });
+    buildSetup(); buildDash(); buildControl();
+  }
+
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; }); }
+
+  function buildControl() {
+    var el = ui.p.ctl;
+    el.innerHTML = '<div class="card" data-k="status"></div><button class="b kill" data-a="kill">KILL BOT</button>' +
+      '<div class="row"><button class="b go" data-a="start">Start</button><button class="b" data-a="stop">Stop</button></div>' +
+      '<div class="row"><button class="b" data-a="dry"></button><button class="b" data-a="unkill">Reset kill</button></div>' +
+      '<div class="card" data-k="live"></div><div class="card mono" data-k="log"></div>';
+    el.querySelector('[data-a=kill]').onclick = function () { kill('panel'); render(); };
+    el.querySelector('[data-a=start]').onclick = function () {
+      if (rt.killed) { log('Reset kill first'); return render(); }
+      var p = readPage();
+      if (!p.ok) { log('Cannot start: fix selectors (' + p.err.join(',') + ')'); return render(); }
+      if (!rt.dryRun && !dashOrigin()) { log('Cannot start LIVE without dashboard URL'); return render(); }
+      rt.running = true; log('Started'); render();
+    };
+    el.querySelector('[data-a=stop]').onclick = function () { rt.running = false; log('Stopped'); render(); };
+    el.querySelector('[data-a=unkill]').onclick = function () { rt.killed = false; log('Kill reset (still stopped, dry-run)'); render(); };
+    el.querySelector('[data-a=dry]').onclick = function () {
+      if (!rt.dryRun) { rt.dryRun = true; rt.running = false; log('Dry-run ON'); return render(); }
+      var need = ['dragonBtn', 'tigerBtn'].some(function (k) { return !cfg.bet[k]; }) || (!cfg.bet.amountInput && !cfg.chips);
+      if (need) { log('Configure bet buttons and amount input/chips first (Setup tab)'); return render(); }
+      var a = window.prompt('LIVE places real bets on this page. Only on a table you own or have permission to automate.\nType exactly: I CONFIRM LIVE');
+      if (a === 'I CONFIRM LIVE') { rt.dryRun = false; rt.running = false; log('Dry-run OFF (LIVE armed, press Start)'); } else log('Live not enabled');
+      render();
+    };
+  }
+
+  function buildSetup() {
+    var el = ui.p.set, h = '<div class="card"><b>Auto Setup</b><br>Open the game table page, then tap the button. It finds the timer, balance, Dragon/Tiger/Tie totals, side bets, bet buttons and cards by itself. Keep Dry-Run ON and check with Test read.</div>' +
+      '<button class="b go" data-a="auto" style="width:100%">Auto Setup (detect everything)</button><div class="card mono" data-k="autoRep">Not run yet.</div>' +
+      '<div class="card" data-k="missingPicks"></div>' +
+      '<label>Dashboard URL (https, your deployed HBB app)</label><input data-f="dashboardUrl" inputmode="url" placeholder="https://your-dashboard.example/">' +
+      '<div class="card" data-k="origin"></div><h4>Read selectors (tap Pick, then tap the number on the page)</h4>';
+    SEL_KEYS.forEach(function (k) {
+      var opt = k === 'roundId' || k === 'tie' || k === 'dragonCard' || k === 'tigerCard';
+      h += '<label>' + k + (opt ? ' (optional)' : '') + '</label><div class="sf"><input data-g="sel" data-f="' + k + '"><button class="b" data-pick="sel:' + k + '">Pick</button></div>';
+    });
+    h += '<details class="card"><summary><b>Side Bet Selectors (40 markets: Big/Small/Even/Odd/Red/Black/Pair/Suited Tie/Ranks · read-only, optional)</b></summary><p class="mono">Leave empty for markets not present on your table. Missing markets stay null (never 0) and zero bet clicks are ever made on side bets.</p>';
+    SIDE_SPECS.forEach(function (sp) {
+      h += '<label>' + esc(sp.label) + ' (' + esc(sp.key) + ')</label><div class="sf"><input data-g="sideSel" data-f="' + esc(sp.key) + '" placeholder="Unconfigured total selector"><button class="b" data-pick="side:' + esc(sp.key) + '">Pick</button></div>';
+    });
+    h += '</details>';
+    h += '<h4>Bet controls (only needed for LIVE)</h4>';
+    BET_KEYS.forEach(function (k) { h += '<label>' + k + '</label><div class="sf"><input data-g="bet" data-f="' + k + '"><button class="b" data-pick="bet:' + k + '">Pick</button></div>'; });
+    h += '<h4>Auto login (optional)</h4><div class="card warn">ID and password are stored ONLY in this browser (userscript storage, not encrypted). They are never sent to the dashboard. Use it only on your own device.</div>' +
+      '<label><input type="checkbox" data-l="enabled" style="width:auto;min-height:0"> Log in automatically when the login form shows (max 2 tries per session)</label>' +
+      '<label>User ID</label><input data-l="user" autocomplete="off"><label>Password</label><input data-l="pass" type="password" autocomplete="off">';
+    h += '<label>Chips JSON if no amount input, e.g. {"10":".chip10","100":".chip100"}</label><textarea rows="3" data-f="chips"></textarea>' +
+      '<div class="row"><button class="b go" data-a="save">Save</button><button class="b" data-a="test">Test read</button></div><div class="card mono" data-k="test"></div>' +
+      '<div class="card mono" data-k="settings"></div>';
+    el.innerHTML = h;
+    el.querySelector('[data-f=dashboardUrl]').value = cfg.dashboardUrl;
+    el.querySelector('[data-f=chips]').value = cfg.chips;
+    el.querySelector('[data-l=enabled]').checked = cfg.login.enabled;
+    el.querySelector('[data-l=user]').value = cfg.login.user;
+    el.querySelector('[data-l=pass]').value = cfg.login.pass;
+    el.querySelector('[data-a=auto]').onclick = function () { runAutoSetup(); };
+    Array.prototype.forEach.call(el.querySelectorAll('input[data-g]'), function (i) { i.value = (cfg[i.getAttribute('data-g')] || {})[i.getAttribute('data-f')] || ''; });
+    Array.prototype.forEach.call(el.querySelectorAll('[data-pick]'), function (b) {
+      b.onclick = function () {
+        var rawPick = b.getAttribute('data-pick'), idx = rawPick.indexOf(':');
+        rt.pick = {group: rawPick.slice(0, idx), key: rawPick.slice(idx + 1)};
+        ui.sheet.style.display = 'none'; log('Pick mode: tap the element for ' + rt.pick.key);
+      };
+    });
+    el.querySelector('[data-a=save]').onclick = function () {
+      var u = el.querySelector('[data-f=dashboardUrl]').value.trim();
+      if (u && !/^https:\/\//i.test(u) && !/^http:\/\/(localhost|127\.0\.0\.1)/i.test(u)) { el.querySelector('[data-k=test]').textContent = 'Dashboard URL must be https (or localhost).'; return; }
+      cfg.dashboardUrl = u; cfg.chips = el.querySelector('[data-f=chips]').value;
+      cfg.login = {enabled: el.querySelector('[data-l=enabled]').checked, user: el.querySelector('[data-l=user]').value.trim().slice(0, 120), pass: el.querySelector('[data-l=pass]').value.slice(0, 200)};
+      Array.prototype.forEach.call(el.querySelectorAll('input[data-g]'), function (i) { cfg[i.getAttribute('data-g')][i.getAttribute('data-f')] = i.value.trim(); });
+      save(); buildDash(); render(true); el.querySelector('[data-k=test]').textContent = 'Saved.';
+    };
+    el.querySelector('[data-a=test]').onclick = function () {
+      var p = readPage();
+      var sb = readSideBets({selectors: cfg.sideSel, payoutSelectors: cfg.sidePayoutSel}, document, window);
+      el.querySelector('[data-k=test]').textContent =
+        'dragonCard: ' + fmtCard(p.dragonCard) + ' | tigerCard: ' + fmtCard(p.tigerCard) + '\n' +
+        'sideBets active: ' + sb.availableCount + '/' + sb.totalCount +
+        (sb.diagnostics.length ? '\nside diagnostics: ' + sb.diagnostics.slice(0, 6).join(' ; ') : '') + '\n' +
+        JSON.stringify(p, null, 1);
+    };
+  }
+
+  function buildDash() {
+    var el = ui.p.dash, o = dashOrigin();
+    if (!o) { el.innerHTML = '<div class="card">Set the Dashboard URL in Setup first.</div>'; ui.frame = null; return; }
+    el.innerHTML = '<div class="card">In the dashboard, Live / Import tab: lock origin <b>' + esc(location.origin) + '</b>. Keep Dry-Run ON.</div>' +
+      '<div class="row"><button class="b" data-a="open">Open in new tab</button><button class="b" data-a="reload">Reload</button></div><iframe title="HBB dashboard" referrerpolicy="no-referrer"></iframe>';
+    ui.frame = el.querySelector('iframe'); ui.frame.src = cfg.dashboardUrl;
+    el.querySelector('[data-a=open]').onclick = function () { rt.win = window.open(cfg.dashboardUrl, 'hbb_dash'); log(rt.win ? 'Dashboard tab opened' : 'Popup blocked'); render(); };
+    el.querySelector('[data-a=reload]').onclick = function () { ui.frame.src = cfg.dashboardUrl; };
+  }
+
+  function render(full) {
+    if (!ui.root) return;
+    var $ = function (k) { return ui.root.querySelector('[data-k=' + k + ']'); };
+    ui.dot.style.background = rt.killed ? '#ef4444' : rt.running ? (rt.dryRun ? '#38bdf8' : '#ef4444') : '#64748b';
+    $('mode').textContent = rt.dryRun ? '- DRY-RUN' : '- LIVE';
+    $('mode').style.color = rt.dryRun ? '#34d399' : '#ef4444';
+    var l = rt.last, p = l && l.p;
+    var cards = l && l.cards;
+    var cardsText = cards && cards.dragon && cards.tiger
+      ? 'Dragon ' + fmtCard(cards.dragon) + ' vs Tiger ' + fmtCard(cards.tiger)
+      : 'Cards: not visible';
+    var sideInfo = rt.lastSide
+      ? 'Side bets: ' + rt.lastSide.availableCount + '/' + rt.lastSide.totalCount + ' active'
+      : 'Side bets: awaiting read (0/35)';
+    $('status').innerHTML = '<b>' + esc(rt.status) + '</b><br>Timer ' + (p && p.timer != null ? p.timer + 's' : '?') + ' | Balance ' + (p && p.balance != null ? p.balance : '?') +
+      '<br>D ' + (p && p.dragon != null ? p.dragon : '?') + ' | T ' + (p && p.tiger != null ? p.tiger : '?') + ' | Tie ' + (p ? p.tie : '?') +
+      '<br>' + esc(cardsText) + ' | ' + esc(sideInfo) +
+      '<br>Round ' + esc(rt.round.id) + ': bets ' + rt.round.bets + ', spent ' + rt.round.spent + ' | Day loss ' + (l ? l.loss : 0) + ' / ' + cfg.settings.maxDailyLoss;
+    var live = $('live'); live.className = 'card' + (rt.dryRun ? '' : ' warn');
+    live.innerHTML = rt.dryRun ? '<span class="ok">DRY-RUN: no clicks are made, bets are only reported.</span>' : '<b>LIVE ARMED: real clicks on this page.</b>';
+    $('log').textContent = rt.log.join('\n') || 'Log is empty.';
+    ui.root.querySelector('[data-a=dry]').textContent = rt.dryRun ? 'Turn Dry-run OFF' : 'Back to Dry-run';
+    $('origin').textContent = 'Dashboard origin: ' + (dashOrigin() || 'not set') + ' | Lock THIS in dashboard: ' + location.origin + ' | msgs sent: ' + rt.msgs;
+    var rep = ui.root.querySelector('[data-k=autoRep]'); if (rep) rep.textContent = autoRepText;
+    var mp = ui.root.querySelector('[data-k=missingPicks]');
+    if (mp) {
+      var missMain = [];
+      ['timer', 'balance', 'dragon', 'tiger', 'tie'].forEach(function (k) {
+        if (!cfg.sel[k]) missMain.push({group: 'sel', key: k, label: k});
+      });
+      ['dragonBtn', 'tigerBtn', 'tieBtn'].forEach(function (k) {
+        if (!cfg.bet[k]) missMain.push({group: 'bet', key: k, label: k});
+      });
+      var missSide = [];
+      SIDE_SPECS.forEach(function (sp) {
+        if (!cfg.sideSel[sp.key]) missSide.push({group: 'side', key: sp.key, label: sp.label});
+      });
+      if (!missMain.length && !missSide.length) {
+        mp.innerHTML = '<span class="ok">All core &amp; side-bet selectors detected.</span>';
+      } else {
+        var mh = '<b>Missing selectors (Pick fallback)</b><div class="row" style="flex-wrap:wrap">';
+        missMain.concat(missSide.slice(0, 12)).forEach(function (item) {
+          mh += '<button class="b" style="flex:0 1 auto;min-height:34px;font-size:12px" data-mpick="' + esc(item.group + ':' + item.key) + '">Pick ' + esc(item.label) + '</button>';
+        });
+        if (missSide.length > 12) {
+          mh += '<span class="mono" style="align-self:center">+' + (missSide.length - 12) + ' more side bets in list below</span>';
+        }
+        mh += '</div>';
+        mp.innerHTML = mh;
+        Array.prototype.forEach.call(mp.querySelectorAll('[data-mpick]'), function (btn) {
+          btn.onclick = function () {
+            var rawPick = btn.getAttribute('data-mpick'), idx = rawPick.indexOf(':');
+            rt.pick = {group: rawPick.slice(0, idx), key: rawPick.slice(idx + 1)};
+            ui.sheet.style.display = 'none';
+            log('Pick mode: tap the element for ' + rt.pick.key);
+          };
+        });
+      }
+    }
+    $('settings').textContent = 'Active bot settings (from dashboard):\n' + JSON.stringify(cfg.settings);
+    if (full) {
+      Array.prototype.forEach.call(ui.root.querySelectorAll('[data-t]'), function (b) { b.classList.toggle('on', b.getAttribute('data-t') === ui.tab); });
+      Object.keys(ui.p).forEach(function (k) { ui.p[k].style.display = k === ui.tab ? '' : 'none'; });
+      if (ui.tab === 'set') Array.prototype.forEach.call(ui.p.set.querySelectorAll('input[data-g]'), function (i) { i.value = (cfg[i.getAttribute('data-g')] || {})[i.getAttribute('data-f')] || ''; });
+    }
+  }
+
+  // ---------- auto setup + auto login runtime ----------
+  var autoRepText = 'Not run yet.';
+  var lastAutoSetupReport = null;
+  var lastAutoRunAt = 0;
+
+  function hasCoreSetupComplete() {
+    return Boolean(
+      cfg.sel.timer && cfg.sel.balance && cfg.sel.dragon && cfg.sel.tiger && cfg.sel.tie &&
+      cfg.bet.dragonBtn && cfg.bet.tigerBtn && cfg.bet.tieBtn
+    );
+  }
+
+  function hasBrokenSelector() {
+    var i, k;
+    for (i = 0; i < SEL_KEYS.length; i++) {
+      k = SEL_KEYS[i];
+      if (cfg.sel[k] && !q(cfg.sel[k])) return true;
+    }
+    for (i = 0; i < BET_KEYS.length; i++) {
+      k = BET_KEYS[i];
+      if (cfg.bet[k] && !q(cfg.bet[k])) return true;
+    }
+    for (i = 0; i < SIDE_SPECS.length; i++) {
+      k = SIDE_SPECS[i].key;
+      if (cfg.sideSel[k] && !q(cfg.sideSel[k])) return true;
+    }
+    return false;
+  }
+
+  function buildLiveAutoSetupSummary(p, sb) {
+    var missingAll = [];
+    ['timer', 'balance', 'dragon', 'tiger', 'tie'].forEach(function (k) {
+      if (!cfg.sel[k]) missingAll.push(k);
+    });
+    ['dragonBtn', 'tigerBtn', 'tieBtn'].forEach(function (k) {
+      if (!cfg.bet[k]) missingAll.push(k);
+    });
+    if (!cfg.bet.amountInput && !cfg.chips) missingAll.push('amountInput');
+    var sideMissingKeys = [];
+    SIDE_SPECS.forEach(function (sp) {
+      if (!sb.availability[sp.key] || !sb.availability[sp.key].available) sideMissingKeys.push(sp.key);
+    });
+    var foundItems = []
+      .concat(Object.keys(cfg.sel).filter(function (k) { return Boolean(cfg.sel[k]); }))
+      .concat(Object.keys(cfg.bet).filter(function (k) { return Boolean(cfg.bet[k]); }))
+      .concat(cfg.chips ? ['chips'] : [])
+      .concat(SIDE_SPECS.filter(function (sp) { return Boolean(sb.availability[sp.key] && sb.availability[sp.key].available); }).map(function (sp) { return sp.key; }));
+    return {
+      timestamp: Date.now(),
+      found: foundItems,
+      missing: missingAll,
+      readOk: p.ok,
+      readError: p.err,
+      sideDetectedCount: sb.availableCount,
+      sideTotalCount: sb.totalCount,
+      sideMissing: sideMissingKeys,
+      mainFound: {
+        timer: Boolean(cfg.sel.timer),
+        balance: Boolean(cfg.sel.balance),
+        dragon: Boolean(cfg.sel.dragon),
+        tiger: Boolean(cfg.sel.tiger),
+        tie: Boolean(cfg.sel.tie),
+        dragonBtn: Boolean(cfg.bet.dragonBtn),
+        tigerBtn: Boolean(cfg.bet.tigerBtn),
+        tieBtn: Boolean(cfg.bet.tieBtn),
+        amountInput: Boolean(cfg.bet.amountInput),
+        chips: Boolean(cfg.chips),
+        confirmBtn: Boolean(cfg.bet.confirmBtn)
+      }
+    };
+  }
+
+  function runAutoSetup() {
+    lastAutoRunAt = Date.now();
+    var r = autoDetect(document), i;
+    Object.keys(r.sel).forEach(function (k) { cfg.sel[k] = r.sel[k]; });
+    Object.keys(r.bet).forEach(function (k) { cfg.bet[k] = r.bet[k]; });
+    Object.keys(r.sideSel || {}).forEach(function (k) { cfg.sideSel[k] = r.sideSel[k]; });
+    // Clear stale side-bet selectors that disappeared from DOM so re-detect stays honest
+    SIDE_SPECS.forEach(function (sp) {
+      if (cfg.sideSel[sp.key] && !q(cfg.sideSel[sp.key])) delete cfg.sideSel[sp.key];
+    });
+    if (r.chips) cfg.chips = r.chips;
+    save();
+    var p = readPage(), lines = [];
+    var sb = readSideBets({selectors: cfg.sideSel, payoutSelectors: cfg.sidePayoutSel}, document, window);
+    rt.lastSide = sb;
+    for (i = 0; i < r.found.length; i++) lines.push('OK  ' + r.found[i].key + ' -> "' + r.found[i].preview + '" (' + r.found[i].why + ')');
+    var missingAll = [];
+    ['timer', 'balance', 'dragon', 'tiger', 'tie'].forEach(function (k) {
+      if (!cfg.sel[k]) missingAll.push(k);
+    });
+    ['dragonBtn', 'tigerBtn', 'tieBtn'].forEach(function (k) {
+      if (!cfg.bet[k]) missingAll.push(k);
+    });
+    missingAll.forEach(function (k) { lines.push('MISSING ' + k + ' -> use Pick'); });
+    lines.push('Side bets detected: ' + sb.availableCount + '/' + sb.totalCount);
+    lines.push(p.ok ? 'READ OK: timer ' + p.timer + 's, balance ' + p.balance + ', D ' + p.dragon + ', T ' + p.tiger + ', Tie ' + p.tie : 'Read not complete yet: ' + p.err.join(','));
+    if (r.found.some(function (f) { return f.group === 'bet'; })) lines.push('NOTE: bet buttons were found but never test-clicked. Stay in Dry-Run and test LIVE with the smallest bet first.');
+    autoRepText = lines.join('\n');
+
+    var sideMissingKeys = [];
+    SIDE_SPECS.forEach(function (sp) {
+      if (!sb.availability[sp.key] || !sb.availability[sp.key].available) sideMissingKeys.push(sp.key);
+    });
+    var foundItems = r.found.map(function (f) { return f.key; })
+      .concat((r.sideFound || []).map(function (f) { return f.key; }))
+      .concat((r.sideExtendedFound || []).map(function (f) { return f.key; }));
+    lastAutoSetupReport = {
+      type: 'autosetup-report',
+      timestamp: Date.now(),
+      found: foundItems,
+      missing: missingAll,
+      readOk: p.ok,
+      'read-ok': p.ok,
+      readError: p.err,
+      sideDetectedCount: sb.availableCount,
+      sideTotalCount: sb.totalCount,
+      sideMissing: sideMissingKeys,
+      mainFound: {
+        timer: Boolean(cfg.sel.timer),
+        balance: Boolean(cfg.sel.balance),
+        dragon: Boolean(cfg.sel.dragon),
+        tiger: Boolean(cfg.sel.tiger),
+        tie: Boolean(cfg.sel.tie),
+        dragonBtn: Boolean(cfg.bet.dragonBtn),
+        tigerBtn: Boolean(cfg.bet.tigerBtn),
+        tieBtn: Boolean(cfg.bet.tieBtn),
+        amountInput: Boolean(cfg.bet.amountInput),
+        chips: Boolean(cfg.chips),
+        confirmBtn: Boolean(cfg.bet.confirmBtn)
+      }
+    };
+    rt.reportSentToDash = send(lastAutoSetupReport);
+    log('Auto setup: ' + foundItems.length + ' found (' + sb.availableCount + '/' + sb.totalCount + ' side), ' + missingAll.length + ' core missing');
+    if (ui.root) { render(true); }
+    return r;
+  }
+  function tryLogin() {
+    if (!cfg.login.enabled || !cfg.login.user || !cfg.login.pass) return;
+    var f = findLoginForm(document);
+    if (!f || !f.user) return;
+    var n = 0;
+    try { n = Number(sessionStorage.getItem('hbb_login_tries') || 0); } catch (e) {}
+    if (n >= 2) { log('Auto-login skipped: already tried twice this session'); return; }
+    try { sessionStorage.setItem('hbb_login_tries', String(n + 1)); } catch (e) {}
+    setInput(f.user, cfg.login.user); setInput(f.pass, cfg.login.pass);
+    setTimeout(function () {
+      if (f.btn) f.btn.click();
+      else if (f.pass.form && f.pass.form.requestSubmit) f.pass.form.requestSubmit();
+    }, 400);
+    log('Auto-login submitted for ' + cfg.login.user.slice(0, 2) + '***');
+  }
+  [1500, 6000].forEach(function (ms) { setTimeout(function () { try { tryLogin(); } catch (e) { log('Auto-login error: ' + (e && e.message)); } }, ms); });
+
+  buildUI(); render(true);
+  if (PRESET.autoSetup) {
+    try { runAutoSetup(); } catch (e) { log('Auto setup error: ' + (e && e.message)); }
+    [2500, 9000, 22000].forEach(function (ms) {
+      setTimeout(function () {
+        if (!hasCoreSetupComplete() || hasBrokenSelector()) {
+          try { runAutoSetup(); } catch (e) { log('Auto setup error: ' + (e && e.message)); }
+        }
+      }, ms);
+    });
+  }
+  var mutationTimer = null;
+  var autoDetectTimer = null;
+  if (typeof MutationObserver === 'function') {
+    try {
+      var observer = new MutationObserver(function (mutations) {
+        var relevant = false;
+        for (var i = 0; i < mutations.length; i++) {
+          var t = mutations[i].target;
+          if (!ui.host || (t !== ui.host && !ui.host.contains(t))) { relevant = true; break; }
+        }
+        if (!relevant) return;
+        if (!mutationTimer) {
+          mutationTimer = setTimeout(function () {
+            mutationTimer = null;
+            tick().catch(function () {});
+          }, 180);
+        }
+        if (!autoDetectTimer && (PRESET.autoSetup || Object.keys(cfg.sel).length > 0)) {
+          autoDetectTimer = setTimeout(function () {
+            autoDetectTimer = null;
+            if (Date.now() - lastAutoRunAt < 1800) return;
+            var broken = hasBrokenSelector();
+            if (broken || (PRESET.autoSetup && !hasCoreSetupComplete())) {
+              try { runAutoSetup(); } catch (e) { log('Auto re-detect error: ' + (e && e.message)); }
+            }
+          }, 600);
+        }
+      });
+      observer.observe(document.body, {childList: true, subtree: true, characterData: true, attributes: true});
+    } catch (e) {}
+  }
+  setInterval(function () { tick().catch(function (e) { rt.running = false; log('Error: ' + (e && e.message)); }); }, 1000);
+})();

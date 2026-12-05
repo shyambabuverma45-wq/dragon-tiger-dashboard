@@ -1,0 +1,25 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: dragon-tiger-exposure-bot
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - NODE_ENV=production
+      - PORT=8080
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OPENAI_BASE_URL=${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
+      - SETUP_ENCRYPTION_KEY=${SETUP_ENCRYPTION_KEY:-}
+      - ALLOWED_AGENT_ORIGINS=${ALLOWED_AGENT_ORIGINS:-}
+      - MYSQL_URL=${MYSQL_URL:-}
+    volumes:
+      - agent-data:/app/.agent-data
+
+volumes:
+  agent-data:
+    name: dt-bot-agent-data

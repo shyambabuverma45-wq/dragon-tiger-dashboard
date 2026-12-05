@@ -1,0 +1,11 @@
+node_modules
+dist
+dev-dist
+bun.lock
+*.zip
+.agent-data
+.env
+.env.*
+!.env.example
+.git
+.aistudio

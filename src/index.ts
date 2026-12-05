@@ -13,7 +13,11 @@ async function detectSupportedModes(): Promise<{
   }
   const check = async (mode: XRSessionMode): Promise<boolean> => {
     try {
-      return await navigator.xr!.isSessionSupported(mode);
+      const timeoutPromise = new Promise<boolean>((resolve) => {
+        setTimeout(() => resolve(false), 1200);
+      });
+      const checkPromise = navigator.xr!.isSessionSupported(mode).catch(() => false);
+      return await Promise.race([checkPromise, timeoutPromise]);
     } catch {
       return false;
     }
@@ -34,20 +38,9 @@ async function bootstrap(): Promise<void> {
     throw new Error('Missing #dashboard-root container.');
   }
 
-  const {arSupported, vrSupported} = await detectSupportedModes();
-  const options = new xb.Options();
-  options.setAppTitle('Dragon Tiger House Exposure Bot');
-  options.setAppDescription(
-    'Real-time Dragon Tiger exposure balancing bot & risk simulation.'
-  );
-  options.reticles.enabled = true;
-  options.xrButton.enabled = false;
-  options.xrButton.showEnterSimulatorButton = true;
-  if (!arSupported && vrSupported) {
-    options.enableVR();
-  }
-
   let startingXR = false;
+  let arSupported = false;
+  let vrSupported = false;
 
   const launchSimulator = async (): Promise<void> => {
     dashboard.setVisible(false);
@@ -152,6 +145,7 @@ async function bootstrap(): Promise<void> {
     }
   };
 
+  // Mount DashboardView immediately so DOM renders in 0ms without waiting for WebXR or network
   const dashboard = new DashboardView(dashboardRoot, engine, {
     onEnterSimulator: () => {
       void launchSimulator();
@@ -160,6 +154,27 @@ async function bootstrap(): Promise<void> {
       void startSafeXRSession();
     },
   });
+
+  // Asynchronously check XR capabilities
+  try {
+    const modes = await detectSupportedModes();
+    arSupported = modes.arSupported;
+    vrSupported = modes.vrSupported;
+  } catch (err) {
+    console.warn('XR detection non-fatal error:', err);
+  }
+
+  const options = new xb.Options();
+  options.setAppTitle('Dragon Tiger House Exposure Bot');
+  options.setAppDescription(
+    'Real-time Dragon Tiger exposure balancing bot & risk simulation.'
+  );
+  options.reticles.enabled = true;
+  options.xrButton.enabled = false;
+  options.xrButton.showEnterSimulatorButton = true;
+  if (!arSupported && vrSupported) {
+    options.enableVR();
+  }
 
   const xrScene = new DragonTigerXRScene(engine, {
     onXRStart: () => {
@@ -171,20 +186,43 @@ async function bootstrap(): Promise<void> {
   });
   xb.add(xrScene);
 
-  await xb.init(options);
-
-  const sessionMgr = xb.core.webXRSessionManager;
-  if (sessionMgr) {
-    sessionMgr.addEventListener(xb.WebXRSessionEventType.SESSION_ERROR, () => {
-      dashboard.setXRSupported(false);
-      void launchSimulator();
-    });
-    dashboard.setXRSupported(
-      Boolean(sessionMgr.isXRSupported()) || arSupported || vrSupported
-    );
+  // Initialize XRBlocks with non-fatal fallback
+  try {
+    await xb.init(options);
+    const sessionMgr = xb.core.webXRSessionManager;
+    if (sessionMgr) {
+      sessionMgr.addEventListener(xb.WebXRSessionEventType.SESSION_ERROR, () => {
+        dashboard.setXRSupported(false);
+        void launchSimulator();
+      });
+      dashboard.setXRSupported(
+        Boolean(sessionMgr.isXRSupported()) || arSupported || vrSupported
+      );
+    }
+  } catch (err) {
+    console.warn('XRBlocks initialization non-fatal fallback:', err);
+    dashboard.setXRSupported(false);
   }
 }
 
-document.addEventListener('DOMContentLoaded', () => {
-  void bootstrap();
-});
+function startApp(): void {
+  void bootstrap().catch((err) => {
+    console.error('Fatal bootstrap error:', err);
+    const root = document.getElementById('dashboard-root');
+    if (root) {
+      root.innerHTML = `
+        <div style="min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; color: #f8fafc; font-family: sans-serif;">
+          <h2 style="color: #ef4444; font-size: 1.25rem;">Initialization Warning</h2>
+          <p style="color: #94a3b8; max-width: 480px; font-size: 0.9rem;">${err instanceof Error ? err.message : String(err)}</p>
+          <button onclick="location.reload()" style="padding: 8px 16px; border-radius: 6px; border: 1px solid #38bdf8; background: #0369a1; color: white; cursor: pointer;">Reload Application</button>
+        </div>
+      `;
+    }
+  });
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', startApp, {once: true});
+} else {
+  startApp();
+}

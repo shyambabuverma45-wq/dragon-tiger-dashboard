@@ -1,0 +1,50 @@
+ROLE
+You are a senior product designer + front-end engineer. Build/redesign the app described below end to end, in one go, without asking me questions. Make sensible assumptions and list them at the end.
+
+PROJECT
+"Dragon Tiger House Exposure Bot": an educational risk-management desk that teaches hedging, exposure and probability using the Dragon Tiger card game. Audience: learners, mostly on phones. The project already exists (Vite + TypeScript, vanilla DOM, xrblocks/three.js 3D/XR scene). Keep that stack. Do NOT add React or other frameworks.
+
+HARD RULES (never break)
+1. Keep ALL existing features: Simulation mode, Live mode, origin-verified postMessage bridge, CSV/JSON import, audit log, safety limits, kill switch, XR/3D scene.
+2. Do NOT change logic in src/engine/* (decideBet, crypto RNG, payouts, safety limits, bridge). UI changes plus the new features below only.
+3. Live mode: DRY-RUN is ON by default. Turning it off needs a confirm dialog. Show a strong red LIVE banner whenever dry-run is off.
+4. TypeScript strict; `npm run lint` clean; the 11 existing decideBet tests must pass.
+5. Always show a small note: "Educational tool. Simulation is not real money."
+
+GAME RULES (for the Learn content and simulation)
+- Two cards: Dragon and Tiger. Higher rank wins, Ace = 1 ... King = 13. Equal rank = Tie.
+- Bets: Dragon, Tiger, Tie. Payouts are total-return multipliers (stake included).
+- Exposure = difference in house result between the Dragon-wins and Tiger-wins outcomes.
+- Bot strategies: "lowest" (bet on the lower side by the difference) and "exposure" (bet on the side that shrinks the payout gap; bet only if the gap truly shrinks).
+- Safety: threshold, fixedBet, betStep, maxBetPerRound, maxBetsPerRound, maxDailyLoss, lastNSeconds, minBalance, dtTieRefund, tieBetOnEqual, tieBetAmount, maxTieBet.
+
+DESIGN SYSTEM
+- Dark "trading desk": deep navy background, layered surfaces, subtle borders.
+- Tokens as CSS variables: Dragon = red/amber, Tiger = cyan/indigo, Tie = green, plus danger, warning, success, text, muted.
+- One display font + one monospace font for numbers. Spacing scale 4/8/12/16/24/32. Shared radii, shadows and focus rings.
+- WCAG AA contrast, visible focus, aria-labels, full keyboard support, respect prefers-reduced-motion.
+
+LAYOUT (mobile-first 360px up to wide desktop; page must scroll; remove body overflow hidden)
+1. Sticky header: title, Simulation/Live switch, round #, phase badge, timer progress bar, connection badge, DRY-RUN/LIVE badge.
+2. Alert area: halt banner (daily loss, low balance, kill) with Reset Risk Lock.
+3. Control strip: very large KILL BOT always visible; bot on/off; simulate players; quick bets (+Dragon, +Tiger, +Tie); settle now; reset.
+4. KPI cards: bot bankroll; exposure gap + next planned bet; net house P&L (players only); daily loss used vs limit.
+5. Table view: Dragon/Tiger/Tie stake bars + exposure gauge, then animated card reveal (flip) with winner highlight.
+6. Tabs: Settings | Audit Log | History chart | Live/Import | Learn.
+7. Buttons: 3D/XR view and Enter XR.
+
+NEW FEATURES
+- Learn panel: 5 short lessons (rules and payouts; exposure; strategies lowest vs exposure; safety limits; house edge over time), each with a mini live example.
+- After every round: plain-language explanation of what the bot did and why, with the real numbers.
+- "Fast-forward 1000 rounds" (Simulation only): chart of exposure and P&L with vs without the bot. State clearly that the bot reduces swings but does not remove house edge.
+- Tooltip on every setting. Empty, loading and error state for every panel.
+- Export audit log as CSV (same column format the importer reads).
+
+CODE QUALITY
+- Split DashboardView.ts into components, each under about 250 lines: Header, AlertBanner, ControlStrip, KpiGrid, StakeTable, CardReveal, AuditLog, SettingsPanel, LiveBridgePanel, LearnPanel, ChartPanel.
+- Organized CSS sections; remove dead CSS; no inline styles.
+- README: run, build, test, feature guide. Remove the unused GEMINI_API_KEY mention.
+- Auto setup: keep setup.mjs, start.bat, start.sh (installs deps, runs tests, starts the app and opens the browser). `npm test` must run without bun (node --test).
+
+OUTPUT FORMAT
+1) A 10-line plan. 2) Implement everything. 3) List every file changed. 4) Confirm src/engine logic is untouched and tests pass. 5) List assumptions. If you run out of space, stop at a clean file boundary and tell me exactly what remains so I can say "continue".

@@ -1,0 +1,190 @@
+# Dragon Tiger House Exposure Bot
+
+An educational risk-management desk that teaches hedging, exposure balancing, safety limits, and probability using the Dragon Tiger card game. Runs on desktop, mobile (360px+), PWA, and WebXR / 3D (`xrblocks` + Three.js), backed by a Node.js 22 + Express + Socket.IO server (`server.ts`).
+
+> **Educational tool. Simulation is not real money.**  
+> **Own-table use only:** Use the Live Bridge, Setup Center, and userscript strictly on a website/table you own or have written permission to automate, and comply with all applicable rules and laws.
+
+---
+
+## Quick Start (One Command)
+
+Requires **Node.js 22 or newer**.
+
+- **macOS / Linux:** `./start.sh` (or `npm run setup`)
+- **Windows:** `start.bat` (or `npm run setup`)
+
+`setup.mjs` verifies Node 22+, installs dependencies on first run if `node_modules/` is missing, runs the test suite (`npm test`), starts the server on `http://localhost:3000`, and opens the dashboard in your browser when a desktop session is available.
+
+---
+
+## Available Commands (`package.json`)
+
+| Command | Script | Description |
+| --- | --- | --- |
+| `npm run setup` | `node setup.mjs` | Verify Node 22+, install deps if needed, run `npm test`, launch on port `3000` |
+| `npm start` | `node server.ts` | Start the Node 22 + Express backend (serves Vite in dev, `dist/` in production) |
+| `npm run dev` | `node server.ts` | Start the development server on `http://localhost:3000` |
+| `npm run build` | `vite build` | Build the production frontend + PWA service worker into `dist/` |
+| `npm run preview` | `vite preview` | Preview the built `dist/` bundle locally |
+| `npm run clean` | `rm -rf dist` | Remove the production `dist/` directory |
+| `npm run lint` | `tsc --noEmit` | Run strict TypeScript type-checking across frontend, server, and tests |
+| `npm test` | `node --experimental-strip-types --test ...` | Run all **73 tests** across all 6 test files (0 skipped) |
+
+### Test Suite Breakdown (`73` Total Tests)
+
+| Test File | Count | Coverage |
+| --- | --- | --- |
+| `src/engine/decideBet.test.ts` | 24 | Core `decideBet`, Lowest/Exposure strategies, safety caps, tie refunds, live settlement |
+| `src/engine/sideBets.test.ts` | 14 | 35 side-bet markets, Big/Small/Odd/Even/Red/Black/Suited Tie payouts & brute-force probability checks |
+| `src/engine/autoDetect.test.ts` | 8 | Card parsing, side-bet DOM selector reading (all markets flagged `unverified`), auto-handshake |
+| `src/agent/installScript.test.ts` | 4 | Personalized `/install/hbb.user.js` `@match` & `PRESET` injection and origin validation |
+| `src/agent/agent.test.ts` | 13 | Agent security policy, path traversal protection, provider circuit breaker/backoff, SSE & origin rules |
+| `src/setup/setup.test.ts` | 10 | Setup Center DB, AES-256-GCM production key enforcement & dev fallback, RBAC, TOTP 2FA, lockout, backup/restore |
+
+---
+
+## Features
+
+- **Simulation Mode (Default):** In-memory 30-second betting rounds with optional simulated players, quick manual player bets, instant `Last Ns` / `Settle Now` controls, and unbiased `crypto.getRandomValues()` card draws independent of all stakes. Runs fully offline even with **no AI API keys** configured.
+- **Two Hedging Strategies:**
+  - `lowest`: matches Dragon and Tiger stake totals when the difference exceeds `threshold`.
+  - `exposure`: equalizes payout-weighted net house outcomes (`pool - payout * stake`) and skips bets that would not shrink the gap.
+- **Side-Bet Engine:** Tracks and settles 35 Dragon/Tiger/Pair/Rank side markets in simulation; DOM auto-detect selectors (`src/config/sideBetSelectors.ts`) remain explicitly flagged `unverified` until verified against your own site.
+- **Safety Circuit Breakers:** Emergency `KILL BOT`, `maxBetPerRound`, `maxBetsPerRound`, `lastNSeconds`, `minBalance`, `maxDailyLoss`, and `Reset Risk Lock`. Bet limit presets include `200 / 500 / 1000 / 2000 / 5000 / 10000 / Custom`.
+- **Dry-Run Protection:** **Dry-Run is ON by default.** Turning Dry-Run OFF requires explicit confirmation and displays a red `LIVE` banner.
+- **Card Reveal & Round Explainer:** 3D flip-card reveal with winner highlight and a plain-language summary of stakes, gap, bot action, and round P&L.
+- **Fast-Forward 1,000 Rounds:** Counterfactual simulation comparing cumulative house P&L and exposure swings **with vs without** the bot.
+- **5-Lesson Learn Panel:** Interactive sandboxes for Rules & Payouts, Exposure, Lowest vs Exposure Strategies, Safety Limits, and House Edge Over Time.
+- **Audit Log & CSV Export:** Filterable log with one-click CSV export compatible with the manual importer.
+- **Live Bridge & Embed Kit:** Origin-verified `postMessage` bridge (`source: 'HBB'`, wildcards `*` are never accepted), `HBBEmitter` integration snippet, Self-Test Feed, and manual CSV/JSON paste import.
+- **Setup Center & Database:** Guided connection wizard, AES-256-GCM credential encryption, RBAC (`master_admin`, `operator`, `auditor`), login lockout, TOTP 2FA, backup/restore, Socket.IO real-time strip, embedded **SQLite** (`.agent-data/setup-center.db`) by default or external **MySQL** (`MYSQL_URL`) with tracked migrations (`migrations/001_setup_center.sqlite.sql`, `migrations/001_setup_center.mysql.sql`).
+- **AI Command Center:** Server-side streaming assistant supporting Gemini (`GEMINI_API_KEY`) and optional OpenAI-compatible adapters (`OPENAI_API_KEY`) with circuit breaker & exponential backoff. Never exposes API keys to browser code.
+- **3D / WebXR Desk & PWA:** Interactive Three.js / `xrblocks` 3D table + spatial UI cards and installable offline-capable PWA.
+
+---
+
+## Environment Variables (`.env.example`)
+
+Copy `.env.example` to `.env` for local configuration (never commit `.env` or log secret values):
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `NODE_ENV` | `development` | Set to `production` to serve `dist/` and enforce strict startup security checks |
+| `PORT` | `3000` | HTTP server port (`8080` inside Docker / Cloud Run) |
+| `GEMINI_API_KEY` | *(empty)* | Server-side Gemini API key (`@google/genai`). App still runs Simulation without it |
+| `OPENAI_API_KEY` | *(empty)* | Optional server-side OpenAI-compatible adapter key |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Optional base URL for OpenAI-compatible endpoints |
+| `OPENAI_MODEL` | `gpt-4o-mini` | Model ID for the OpenAI-compatible adapter |
+| `SETUP_ENCRYPTION_KEY` | *(empty)* | **Required in `NODE_ENV=production`**: 32-byte AES-256-GCM key as 64 hex chars or 32-byte base64. Generate via `openssl rand -hex 32`. In development only, leaving it unset uses a random per-boot in-memory key with a warning |
+| `MYSQL_URL` | *(empty)* | Optional `mysql://user:password@host:3306/dbname`. When unset, uses SQLite at `.agent-data/setup-center.db` |
+| `ALLOWED_AGENT_ORIGINS` | *(empty)* | Comma-separated allowed CORS origins for split deployments (wildcards `*` ignored) |
+| `VITE_AGENT_API_BASE` | *(empty)* | Client build-time URL when hosting the static frontend separately from `server.ts` |
+
+---
+
+## Health Endpoint (`/healthz`)
+
+`GET /healthz` is registered before the SPA fallback with `Cache-Control: no-store` and returns JSON with no secrets:
+
+```json
+{
+  "status": "ok",
+  "uptime": 12,
+  "time": "2026-12-04T10:00:00.000Z"
+}
+```
+
+---
+
+## Userscript Installation (`hbb-mobile.user.js`)
+
+The userscript lets your own authorized Dragon Tiger page stream live table state over an origin-locked `postMessage` channel (`Dry-Run` is ON by default on every page load).
+
+1. **Direct / Personalized Install:** When the server is running, open:
+   `http://localhost:3000/install/hbb.user.js?site=https://your-own-site.example`  
+   This dynamically sets `// @match https://your-own-site.example/*` and embeds your dashboard's origin into `PRESET` (no wildcards `*`, `https://` required except `localhost`).
+2. **Manual Install:** Copy `/public/hbb-mobile.user.js` into Tampermonkey / Violentmonkey / Userscripts on mobile or desktop, and edit the `// @match` line to match **only your own domain**.
+3. **Origin Lock:** In the dashboard's **Live / Import** tab, enter your site's exact `https://` origin in **Feed A**. Keep **Dry-Run: ON** while testing.
+
+---
+
+## Hindi / Hinglish Guide — AI Command Center Kaise Use Karein
+
+1. **Server Key Set Karein (Optional for Simulation):** AI Command Center use karne ke liye server environment mein `GEMINI_API_KEY` (ya `OPENAI_API_KEY`) set karein. Bina key ke bhi poora **Simulation**, **XR/3D Desk**, aur **Setup Center** kaam karta hai.
+2. **Tab Kholen:** Dashboard mein **AI Command** tab par click karein.
+3. **Natural Language Commands (Hindi/Hinglish/English):**
+   - `"Last round mein bot ne Dragon par bet kyun lagaya?"` — bot decision aur exposure gap explain karta hai.
+   - `"1000 rounds fast-forward chala kar risk compare karo"` — counterfactual simulation run karke drawdown aur P&L batata hai.
+   - `"Exposure strategy aur threshold 500 set karo"` — safety rules aur settings adjust karta hai (live/destructive changes par approval maangta hai).
+4. **Safety Rule:** Passwords, cookies, aur API keys kabhi browser ya Cloud AI ko nahi bheje jaate; sab credentials AES-256-GCM se server-side encrypted rehte hain.
+
+---
+
+## Deployment
+
+### 1. Docker & Docker Compose (Recommended)
+
+The multi-stage `Dockerfile` builds `dist/` in stage 1 (`node:22-slim`), installs production-only dependencies in stage 2, runs as non-root `USER node` on port `8080` (`NODE_ENV=production`), and configures a Docker `HEALTHCHECK` against `GET /healthz`.
+
+1. Generate a 32-byte encryption key:
+   ```bash
+   export SETUP_ENCRYPTION_KEY=$(openssl rand -hex 32)
+   ```
+2. Build and run with `docker-compose.yml` (persists `.agent-data` inside the `dt-bot-agent-data` volume):
+   ```bash
+   docker compose up --build -d
+   ```
+   Or build and run directly with Docker:
+   ```bash
+   docker build -t dt-exposure-bot .
+   docker run -d -p 8080:8080 \
+     -e NODE_ENV=production \
+     -e SETUP_ENCRYPTION_KEY="$SETUP_ENCRYPTION_KEY" \
+     -e GEMINI_API_KEY="$GEMINI_API_KEY" \
+     -v dt-bot-agent-data:/app/.agent-data \
+     dt-exposure-bot
+   ```
+3. Verify health:
+   ```bash
+   curl http://localhost:8080/healthz
+   ```
+
+### 2. Google Cloud Run (Single Container)
+
+```bash
+gcloud run deploy dt-ai-desk --source . --port 8080 \
+  --set-env-vars NODE_ENV=production \
+  --set-secrets GEMINI_API_KEY=GEMINI_API_KEY:latest,SETUP_ENCRYPTION_KEY=SETUP_ENCRYPTION_KEY:latest
+```
+
+### 3. Local Production Run (Without Docker)
+
+```bash
+npm run build
+export NODE_ENV=production
+export PORT=8080
+export SETUP_ENCRYPTION_KEY=$(openssl rand -hex 32)
+node --experimental-strip-types server.ts
+```
+
+### 4. Split Static Frontend + Separate Backend
+
+1. Deploy `server.ts` with `ALLOWED_AGENT_ORIGINS=https://your-static-frontend.example` and a valid `SETUP_ENCRYPTION_KEY`.
+2. Build the static frontend with `VITE_AGENT_API_BASE=https://your-backend.example npm run build`.
+3. Serve both over **HTTPS** so `postMessage` origin verification and authenticated sessions work properly.
+
+---
+
+## Troubleshooting
+
+- **Server exits immediately in production (`SETUP_ENCRYPTION_KEY` error):**  
+  In `NODE_ENV=production`, `server.ts` intentionally refuses to start without a valid 32-byte key (64 hex chars or 32-byte base64). Generate one with `openssl rand -hex 32` and export it as `SETUP_ENCRYPTION_KEY`.
+- **AI Command Center says API key missing:**  
+  Verify `GEMINI_API_KEY` (or `OPENAI_API_KEY`) is set in server environment variables, not browser code. Simulation, Learn, 3D/XR, and Setup Center continue working without AI keys.
+- **Cross-origin request denied (`403`):**  
+  Check that `ALLOWED_AGENT_ORIGINS` includes the exact `https://host` origin (never `*` and never `"null"` from sandboxed iframes).
+- **MySQL vs SQLite:**  
+  If `MYSQL_URL` is unset, Setup Center uses SQLite in `.agent-data/setup-center.db`. When `MYSQL_URL` is provided, Setup Center connects to MySQL and tracks migrations via `schema_migrations`.
+- **Stale PWA assets after updating:**  
+  Clear site data / unregister the service worker in browser DevTools or rebuild with `npm run clean && npm run build`.

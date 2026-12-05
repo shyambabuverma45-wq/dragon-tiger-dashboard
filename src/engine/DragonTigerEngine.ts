@@ -1,20 +1,55 @@
+import {
+  buildSideBetRoundRecord,
+  createDefaultMarketAvailability,
+  createEmptySideBetTotals,
+  EXTENDED_SIDE_BET_SELECTOR_SPECS,
+  RANK_KEYS,
+  SIDE_BET_SELECTOR_SPECS,
+  summarizeSideBetTotals,
+} from '../config/sideBetSelectors.ts';
 import type {
   AppMode,
+  AutoSetupReport,
   BotAuditEntry,
   BotDecision,
   BotStatusKind,
+  ExtendedSideBetMarketKey,
   LiveConnectionState,
+  LiveWizardTelemetry,
+  MarketAvailabilityEntry,
+  MarketAvailabilityStatus,
+  PayoutMultipliers,
   PlayingCard,
   RoundExposureRecord,
   RoundPhase,
   RoundResult,
   Side,
+  SideBetAvailability,
+  SideBetKey,
+  SideBetMarketKey,
+  SideBetMarketPayouts,
+  SideBetRoundRecord,
+  SideBetRoundResult,
+  SideBetSettings,
+  SideBetSnapshot,
+  SideBetStakes,
+  SideBetTotals,
   SideLiveRow,
   SideStakes,
   SimulationSettings,
   SimulationSnapshot,
   Suit,
 } from '../types.ts';
+import {
+  createDefaultSideBetSettings,
+  createEmptySideBetStakes,
+  SIDE_BET_KEYS,
+  SIDE_BET_LABELS,
+  sanitizeSideBetPayouts,
+  settleSideBets,
+  sideBetHouseEdge,
+  sideBetHousePnLIfWins,
+} from './sideBets.ts';
 
 const SUITS: readonly Suit[] = ['♠', '♥', '♦', '♣'];
 const RANK_LABELS = [
@@ -48,6 +83,186 @@ function sanitizeNonNeg(val: unknown, fallback = 0): number {
     return fallback;
   }
   return val;
+}
+
+function sanitizeNullableNonNeg(val: unknown): number | null {
+  if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) {
+    return null;
+  }
+  return Number(val.toFixed(2));
+}
+
+function getSideBetMarketValue(totals: SideBetTotals, key: ExtendedSideBetMarketKey): number | null {
+  if (key === 'pair') return totals.pair;
+  if (key === 'suitedTie') return totals.suitedTie ?? null;
+  if (key === 'dragon.big') return totals.dragon.big ?? null;
+  if (key === 'dragon.small') return totals.dragon.small ?? null;
+  if (key === 'dragon.even') return totals.dragon.even;
+  if (key === 'dragon.odd') return totals.dragon.odd;
+  if (key === 'dragon.red') return totals.dragon.red;
+  if (key === 'dragon.black') return totals.dragon.black;
+  if (key === 'tiger.big') return totals.tiger.big ?? null;
+  if (key === 'tiger.small') return totals.tiger.small ?? null;
+  if (key === 'tiger.even') return totals.tiger.even;
+  if (key === 'tiger.odd') return totals.tiger.odd;
+  if (key === 'tiger.red') return totals.tiger.red;
+  if (key === 'tiger.black') return totals.tiger.black;
+  if (key.startsWith('dragon.rank.')) {
+    const r = key.slice('dragon.rank.'.length) as (typeof RANK_KEYS)[number];
+    return totals.dragon.ranks[r] ?? null;
+  }
+  if (key.startsWith('tiger.rank.')) {
+    const r = key.slice('tiger.rank.'.length) as (typeof RANK_KEYS)[number];
+    return totals.tiger.ranks[r] ?? null;
+  }
+  return null;
+}
+
+function clearSideBetMarketValue(totals: SideBetTotals, key: ExtendedSideBetMarketKey): void {
+  if (key === 'pair') {
+    totals.pair = null;
+  } else if (key === 'suitedTie') {
+    totals.suitedTie = null;
+  } else if (key === 'dragon.big') {
+    totals.dragon.big = null;
+  } else if (key === 'dragon.small') {
+    totals.dragon.small = null;
+  } else if (key === 'dragon.even') {
+    totals.dragon.even = null;
+  } else if (key === 'dragon.odd') {
+    totals.dragon.odd = null;
+  } else if (key === 'dragon.red') {
+    totals.dragon.red = null;
+  } else if (key === 'dragon.black') {
+    totals.dragon.black = null;
+  } else if (key === 'tiger.big') {
+    totals.tiger.big = null;
+  } else if (key === 'tiger.small') {
+    totals.tiger.small = null;
+  } else if (key === 'tiger.even') {
+    totals.tiger.even = null;
+  } else if (key === 'tiger.odd') {
+    totals.tiger.odd = null;
+  } else if (key === 'tiger.red') {
+    totals.tiger.red = null;
+  } else if (key === 'tiger.black') {
+    totals.tiger.black = null;
+  } else if (key.startsWith('dragon.rank.')) {
+    const r = key.slice('dragon.rank.'.length) as (typeof RANK_KEYS)[number];
+    totals.dragon.ranks[r] = null;
+  } else if (key.startsWith('tiger.rank.')) {
+    const r = key.slice('tiger.rank.'.length) as (typeof RANK_KEYS)[number];
+    totals.tiger.ranks[r] = null;
+  }
+}
+
+function parseIncomingSideBetTotals(raw: unknown): SideBetTotals {
+  const out = createEmptySideBetTotals();
+  if (!raw || typeof raw !== 'object') return out;
+  const obj = raw as Record<string, unknown>;
+  out.pair = sanitizeNullableNonNeg(obj.pair);
+  out.suitedTie = sanitizeNullableNonNeg(obj.suitedTie);
+
+  for (const side of ['dragon', 'tiger'] as const) {
+    const src = obj[side];
+    if (!src || typeof src !== 'object') continue;
+    const s = src as Record<string, unknown>;
+    out[side].big = sanitizeNullableNonNeg(s.big);
+    out[side].small = sanitizeNullableNonNeg(s.small);
+    out[side].even = sanitizeNullableNonNeg(s.even);
+    out[side].odd = sanitizeNullableNonNeg(s.odd);
+    out[side].red = sanitizeNullableNonNeg(s.red);
+    out[side].black = sanitizeNullableNonNeg(s.black);
+    if (s.ranks && typeof s.ranks === 'object') {
+      const rMap = s.ranks as Record<string, unknown>;
+      for (const rk of RANK_KEYS) {
+        out[side].ranks[rk] = sanitizeNullableNonNeg(rMap[rk]);
+      }
+    }
+  }
+  return out;
+}
+
+const VALID_AVAIL_STATUSES: ReadonlySet<MarketAvailabilityStatus> = new Set([
+  'active',
+  'missing_selector',
+  'not_found',
+  'hidden',
+  'locked',
+  'invalid_value',
+  'stale',
+]);
+
+function parseIncomingSideBetAvailability(
+  rawAvail: unknown,
+  rawPayouts: unknown,
+  totals: SideBetTotals
+): {availability: SideBetAvailability; payouts: SideBetMarketPayouts} {
+  const availability = createDefaultMarketAvailability(
+    'missing_selector',
+    'Selector not configured or not verified against real website DOM.'
+  );
+  const payouts: SideBetMarketPayouts = {};
+  const availObj =
+    rawAvail && typeof rawAvail === 'object'
+      ? (rawAvail as Record<string, unknown>)
+      : null;
+  const payoutObj =
+    rawPayouts && typeof rawPayouts === 'object'
+      ? (rawPayouts as Record<string, unknown>)
+      : null;
+
+  const allSpecs: ReadonlyArray<{key: ExtendedSideBetMarketKey}> = [
+    ...SIDE_BET_SELECTOR_SPECS,
+    ...EXTENDED_SIDE_BET_SELECTOR_SPECS,
+  ];
+  for (const spec of allSpecs) {
+    const val = getSideBetMarketValue(totals, spec.key);
+    const entryRaw = availObj ? availObj[spec.key] : undefined;
+    const payoutVal = payoutObj ? sanitizeNullableNonNeg(payoutObj[spec.key]) : null;
+    payouts[spec.key] = payoutVal;
+
+    if (entryRaw && typeof entryRaw === 'object') {
+      const e = entryRaw as Record<string, unknown>;
+      const statusRaw = typeof e.status === 'string' ? e.status : '';
+      const status: MarketAvailabilityStatus = VALID_AVAIL_STATUSES.has(
+        statusRaw as MarketAvailabilityStatus
+      )
+        ? (statusRaw as MarketAvailabilityStatus)
+        : val !== null
+          ? 'active'
+          : 'missing_selector';
+      const available = Boolean(e.available) && status === 'active' && val !== null;
+      if (!available) {
+        clearSideBetMarketValue(totals, spec.key);
+      }
+      const entryPayout =
+        sanitizeNullableNonNeg(e.payout) !== null
+          ? sanitizeNullableNonNeg(e.payout)
+          : payoutVal;
+      payouts[spec.key] = entryPayout;
+      const entry: MarketAvailabilityEntry = {
+        available,
+        status: available ? 'active' : status === 'active' ? 'invalid_value' : status,
+        payout: entryPayout,
+      };
+      if (typeof e.diagnostic === 'string' && e.diagnostic.trim()) {
+        entry.diagnostic = sanitizeText(e.diagnostic, 160, '');
+      }
+      if (typeof e.selector === 'string' && e.selector.trim()) {
+        entry.selector = sanitizeText(e.selector, 160, '');
+      }
+      availability[spec.key] = entry;
+    } else if (val !== null) {
+      availability[spec.key] = {
+        available: true,
+        status: 'active',
+        payout: payoutVal,
+      };
+    }
+  }
+
+  return {availability, payouts};
 }
 
 function sanitizeText(val: unknown, maxLen = 64, fallback = ''): string {
@@ -290,8 +505,106 @@ function drawFairCard(): PlayingCard {
   };
 }
 
+function parseLiveCard(val: unknown): PlayingCard | null {
+  if (!val || typeof val !== 'object') return null;
+  const obj = val as Record<string, unknown>;
+  const rank = obj.rank;
+  const suit = obj.suit;
+  if (
+    typeof rank !== 'number' ||
+    !Number.isInteger(rank) ||
+    rank < 1 ||
+    rank > 13
+  ) {
+    return null;
+  }
+  if (typeof suit !== 'string' || !SUITS.includes(suit as Suit)) {
+    return null;
+  }
+  return {
+    rank,
+    label: RANK_LABELS[rank - 1],
+    suit: suit as Suit,
+  };
+}
+
+export interface ResolvedRoundOutcome {
+  winner: Side;
+  totalTableStake: number;
+  winnerTableStake: number;
+  payoutMultiplier: number;
+  tableReturn: number;
+  botReturn: number;
+  playerReturn: number;
+  tablePnL: number;
+  houseAccountPnL: number;
+  playersOnlyPnL: number;
+}
+
+export function resolveRoundOutcome(
+  dragonCard: PlayingCard,
+  tigerCard: PlayingCard,
+  playerStakes: SideStakes,
+  botStakes: SideStakes,
+  payouts: PayoutMultipliers,
+  dtTieRefund: number
+): ResolvedRoundOutcome {
+  let winner: Side = 'Tie';
+  if (dragonCard.rank > tigerCard.rank) {
+    winner = 'Dragon';
+  } else if (tigerCard.rank > dragonCard.rank) {
+    winner = 'Tiger';
+  }
+
+  const totals: SideStakes = {
+    Dragon: playerStakes.Dragon + botStakes.Dragon,
+    Tiger: playerStakes.Tiger + botStakes.Tiger,
+    Tie: playerStakes.Tie + botStakes.Tie,
+  };
+  const totalTableStake = totals.Dragon + totals.Tiger + totals.Tie;
+  const winnerTableStake = totals[winner];
+  const payoutMultiplier = payouts[winner];
+  const tieRefund = Math.min(1, Math.max(0, dtTieRefund));
+
+  let tableReturn = winnerTableStake * payoutMultiplier;
+  let botReturn = botStakes[winner] * payoutMultiplier;
+  let playerReturn = playerStakes[winner] * payoutMultiplier;
+
+  if (winner === 'Tie' && tieRefund > 0) {
+    tableReturn += tieRefund * (totals.Dragon + totals.Tiger);
+    botReturn += tieRefund * (botStakes.Dragon + botStakes.Tiger);
+    playerReturn += tieRefund * (playerStakes.Dragon + playerStakes.Tiger);
+  }
+
+  const tablePnL = Number((totalTableStake - tableReturn).toFixed(2));
+  const totalBotStake = botStakes.Dragon + botStakes.Tiger + botStakes.Tie;
+  const houseAccountPnL = Number((botReturn - totalBotStake).toFixed(2));
+  const playerPool = playerStakes.Dragon + playerStakes.Tiger + playerStakes.Tie;
+  const playersOnlyPnL = Number((playerPool - playerReturn).toFixed(2));
+
+  return {
+    winner,
+    totalTableStake,
+    winnerTableStake,
+    payoutMultiplier,
+    tableReturn,
+    botReturn,
+    playerReturn,
+    tablePnL,
+    houseAccountPnL,
+    playersOnlyPnL,
+  };
+}
+
 function formatTimeHMS(date: Date): string {
   return date.toTimeString().slice(0, 8);
+}
+
+interface LivePendingBet {
+  roundId: string;
+  side: Side;
+  amount: number;
+  baseTotal: number;
 }
 
 export type EngineListener = (snapshot: SimulationSnapshot) => void;
@@ -321,6 +634,13 @@ export class DragonTigerEngine {
   private cumulativeExposureWithoutBot = 0;
   private cumulativeExposureWithBot = 0;
 
+  private sideBetStakes: SideBetStakes = createEmptySideBetStakes();
+  private sideBetSettings: SideBetSettings = createDefaultSideBetSettings();
+  private lastSideBetResult: SideBetRoundResult | null = null;
+  private dailySideBetPnL = 0;
+  private dailySideBetTurnover = 0;
+  private sideBetRoundsSettled = 0;
+
   private lastResult: RoundResult | null = null;
   private auditLog: BotAuditEntry[] = [];
   private exposureHistory: RoundExposureRecord[] = [];
@@ -339,6 +659,32 @@ export class DragonTigerEngine {
   private liveRoundBotBetTotal = 0;
   private liveMessageCount = 0;
   private liveTotals: SideStakes = {Dragon: 0, Tiger: 0, Tie: 0};
+  private liveDragonCard: PlayingCard | null = null;
+  private liveTigerCard: PlayingCard | null = null;
+  private lastLiveCards: {dragon: PlayingCard | null; tiger: PlayingCard | null} = {
+    dragon: null,
+    tiger: null,
+  };
+  private lastLiveResult: RoundResult | null = null;
+  private liveRoundMaxTimer = 30;
+  private liveBotStakes: SideStakes = {Dragon: 0, Tiger: 0, Tie: 0};
+  private liveSeenBetKeys = new Set<string>();
+  private livePendingBets: LivePendingBet[] = [];
+  private liveRecentIncrease: SideStakes = {Dragon: 0, Tiger: 0, Tie: 0};
+  private liveSideBetTotals: SideBetTotals = createEmptySideBetTotals();
+  private liveSideBetAvailability: SideBetAvailability =
+    createDefaultMarketAvailability();
+  private liveSideBetPayouts: SideBetMarketPayouts = {};
+  private liveSideBetTimestamp: number | null = null;
+  private liveLastStateDedupSig = '';
+  private sideBetHistory: SideBetRoundRecord[] = [];
+  private liveAutoSetupReport: AutoSetupReport | null = null;
+  private liveSettingsAutoPushed = false;
+  private liveLastCoreChangeAt: number | null = null;
+  private liveDryRunRoundsCompleted = 0;
+  private liveStarterCapActive = false;
+  private liveStarterCapAmount = 0;
+  private liveBalanceVerificationError = '';
 
   private settings: SimulationSettings = {
     payouts: {
@@ -381,6 +727,9 @@ export class DragonTigerEngine {
     this.playerStakes.Tiger = 150;
     this.playerStakes.Tie = 50;
     this.peakExposureThisRound = this.computeExposure(this.playerStakes);
+    this.sideBetStakes = createEmptySideBetStakes();
+    this.sideBetStakes.DragonBig = 50;
+    this.sideBetStakes.TigerRed = 50;
     this.lastPlayerBetFeed = 'Opening action: $350 Dragon · $150 Tiger · $50 Tie';
   }
 
@@ -483,6 +832,17 @@ export class DragonTigerEngine {
       feedParts.push(`+$${finalAmount} ${side}`);
     }
 
+    // Side bets: roughly 1 in 2 ticks one simulated player also tries a side bet.
+    if (Math.random() < 0.5) {
+      const key = SIDE_BET_KEYS[Math.floor(Math.random() * SIDE_BET_KEYS.length)];
+      const sideAmount =
+        key === 'SuitedTie'
+          ? 25
+          : PLAYER_BET_AMOUNTS[Math.floor(Math.random() * 4)];
+      this.sideBetStakes[key] += sideAmount;
+      feedParts.push(`+$${sideAmount} ${SIDE_BET_LABELS[key]}`);
+    }
+
     this.peakExposureThisRound = Math.max(
       this.peakExposureThisRound,
       this.computeExposure(this.getTotalStakes())
@@ -582,48 +942,51 @@ export class DragonTigerEngine {
     const dragonCard = drawFairCard();
     const tigerCard = drawFairCard();
 
-    let winner: Side = 'Tie';
-    if (dragonCard.rank > tigerCard.rank) {
-      winner = 'Dragon';
-    } else if (tigerCard.rank > dragonCard.rank) {
-      winner = 'Tiger';
-    }
-
     const totals = this.getTotalStakes();
-    const totalTableStake = totals.Dragon + totals.Tiger + totals.Tie;
-    const winnerTableStake = totals[winner];
-    const payoutMultiplier = this.settings.payouts[winner];
-    const tieRefund = Math.min(1, Math.max(0, this.settings.safety.dtTieRefund));
-
-    let tableReturn = winnerTableStake * payoutMultiplier;
-    let botReturn = this.botStakes[winner] * payoutMultiplier;
-    let playerReturn = this.playerStakes[winner] * payoutMultiplier;
-
-    if (winner === 'Tie' && tieRefund > 0) {
-      tableReturn += tieRefund * (totals.Dragon + totals.Tiger);
-      botReturn += tieRefund * (this.botStakes.Dragon + this.botStakes.Tiger);
-      playerReturn += tieRefund * (this.playerStakes.Dragon + this.playerStakes.Tiger);
-    }
-
-    const tablePnL = Number((totalTableStake - tableReturn).toFixed(2));
-    const totalBotStake =
-      this.botStakes.Dragon + this.botStakes.Tiger + this.botStakes.Tie;
-    const houseAccountPnL = Number((botReturn - totalBotStake).toFixed(2));
-    const playerPool =
-      this.playerStakes.Dragon + this.playerStakes.Tiger + this.playerStakes.Tie;
-    const playersOnlyPnL = Number((playerPool - playerReturn).toFixed(2));
+    const outcome = resolveRoundOutcome(
+      dragonCard,
+      tigerCard,
+      this.playerStakes,
+      this.botStakes,
+      this.settings.payouts,
+      this.settings.safety.dtTieRefund
+    );
 
     // Credit winnings back to House Account bankroll
-    if (botReturn > 0) {
-      this.botBalance = Number((this.botBalance + botReturn).toFixed(2));
+    if (outcome.botReturn > 0) {
+      this.botBalance = Number((this.botBalance + outcome.botReturn).toFixed(2));
     }
 
-    this.dailyTablePnL = Number((this.dailyTablePnL + tablePnL).toFixed(2));
+    const sideSettlement = settleSideBets(
+      this.sideBetStakes,
+      dragonCard,
+      tigerCard,
+      this.sideBetSettings
+    );
+    this.lastSideBetResult = {
+      roundId: this.simRoundCounter,
+      lines: sideSettlement.lines.map((line) => ({
+        ...line,
+        label: SIDE_BET_LABELS[line.key],
+      })),
+      totalStake: sideSettlement.totalStake,
+      totalReturned: sideSettlement.totalReturned,
+      housePnL: sideSettlement.housePnL,
+    };
+    this.dailySideBetPnL = Number(
+      (this.dailySideBetPnL + sideSettlement.housePnL).toFixed(2)
+    );
+    this.dailySideBetTurnover = Number(
+      (this.dailySideBetTurnover + sideSettlement.totalStake).toFixed(2)
+    );
+    if (sideSettlement.totalStake > 0) this.sideBetRoundsSettled += 1;
+
+    this.dailyTablePnL = Number((this.dailyTablePnL + outcome.tablePnL).toFixed(2));
     this.dailyHouseAccountPnL = Number(
-      (this.dailyHouseAccountPnL + houseAccountPnL).toFixed(2)
+      (this.dailyHouseAccountPnL + outcome.houseAccountPnL).toFixed(2)
     );
     this.dailyPlayersOnlyPnL = Number(
-      (this.dailyPlayersOnlyPnL + playersOnlyPnL).toFixed(2)
+      (this.dailyPlayersOnlyPnL + outcome.playersOnlyPnL).toFixed(2)
     );
 
     const exposureWithoutBot = this.computeExposure(this.playerStakes);
@@ -644,13 +1007,13 @@ export class DragonTigerEngine {
       roundId: this.simRoundCounter,
       dragonCard,
       tigerCard,
-      winner,
-      totalTableStake,
-      winnerTableStake,
-      payoutMultiplier,
-      tablePnL,
-      houseAccountPnL,
-      playersOnlyPnL,
+      winner: outcome.winner,
+      totalTableStake: outcome.totalTableStake,
+      winnerTableStake: outcome.winnerTableStake,
+      payoutMultiplier: outcome.payoutMultiplier,
+      tablePnL: outcome.tablePnL,
+      houseAccountPnL: outcome.houseAccountPnL,
+      playersOnlyPnL: outcome.playersOnlyPnL,
       exposureWithoutBot,
       exposureWithBot,
       rngNonce: cryptoNonceHex(),
@@ -658,20 +1021,20 @@ export class DragonTigerEngine {
 
     this.exposureHistory.push({
       roundId: this.simRoundCounter,
-      winner,
+      winner: outcome.winner,
       peakExposure: this.peakExposureThisRound,
       finalExposure: exposureWithBot,
       botBetTotal: this.botBetThisRound,
-      tablePnL,
-      houseAccountPnL,
-      playersOnlyPnL,
+      tablePnL: outcome.tablePnL,
+      houseAccountPnL: outcome.houseAccountPnL,
+      playersOnlyPnL: outcome.playersOnlyPnL,
     });
     if (this.exposureHistory.length > 36) {
       this.exposureHistory.shift();
     }
 
-    // Safety limits
-    const dailyLossUsed = Math.max(0, -this.dailyPlayersOnlyPnL);
+    // Safety limits (main + side bets combined)
+    const dailyLossUsed = Math.max(0, -(this.dailyPlayersOnlyPnL + this.dailySideBetPnL));
     if (
       this.settings.safety.maxDailyLoss > 0 &&
       dailyLossUsed >= this.settings.safety.maxDailyLoss
@@ -703,6 +1066,7 @@ export class DragonTigerEngine {
     this.lastWholeSecond = this.settings.bettingDurationSeconds;
     this.playerStakes = {Dragon: 0, Tiger: 0, Tie: 0};
     this.botStakes = {Dragon: 0, Tiger: 0, Tie: 0};
+    this.sideBetStakes = createEmptySideBetStakes();
     this.botBetThisRound = 0;
     this.botBetsCountThisRound = 0;
     this.peakExposureThisRound = 0;
@@ -726,21 +1090,111 @@ export class DragonTigerEngine {
 
   setLiveOrigin(rawOrigin: string): boolean {
     const normalized = normalizeOrigin(rawOrigin);
+    const changed = normalized !== this.liveOrigin;
     this.liveOrigin = normalized;
+    if (changed) {
+      this.liveSettingsAutoPushed = false;
+    }
     if (!normalized) {
       this.liveSource = null;
+      this.liveAutoSetupReport = null;
     }
     this.emit();
     return Boolean(normalized);
   }
 
-  private handleIncomingMessage(event: MessageEvent): void {
+  private buildStateDedupSig(data: Record<string, unknown>): string | null {
+    if (typeof data.timestamp !== 'number' || !Number.isFinite(data.timestamp)) {
+      return null;
+    }
+    const rid =
+      data.roundId !== undefined && data.roundId !== null
+        ? sanitizeText(String(data.roundId), 32, this.liveExternalRoundId)
+        : this.liveExternalRoundId;
+    return JSON.stringify([
+      rid,
+      data.timestamp,
+      data.timer ?? null,
+      data.dragonTotal ?? null,
+      data.tigerTotal ?? null,
+      data.tieTotal ?? null,
+      data.sideBetTotals ?? null,
+    ]);
+  }
+
+  private parseAutoSetupReport(data: Record<string, unknown>): AutoSetupReport {
+    const toStrArr = (raw: unknown): string[] =>
+      Array.isArray(raw)
+        ? raw
+            .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+            .slice(0, 64)
+            .map((item) => sanitizeText(item, 48, ''))
+            .filter(Boolean)
+        : [];
+    const mfRaw =
+      data.mainFound && typeof data.mainFound === 'object'
+        ? (data.mainFound as Record<string, unknown>)
+        : {};
+    const sideTotalCount =
+      typeof data.sideTotalCount === 'number' && Number.isFinite(data.sideTotalCount)
+        ? Math.max(1, Math.min(64, Math.round(data.sideTotalCount)))
+        : 35;
+    const sideDetectedCount =
+      typeof data.sideDetectedCount === 'number' && Number.isFinite(data.sideDetectedCount)
+        ? Math.max(0, Math.min(sideTotalCount, Math.round(data.sideDetectedCount)))
+        : 0;
+    return {
+      timestamp:
+        typeof data.timestamp === 'number' && Number.isFinite(data.timestamp)
+          ? data.timestamp
+          : Date.now(),
+      found: toStrArr(data.found),
+      missing: toStrArr(data.missing),
+      readOk:
+        typeof data.readOk === 'boolean'
+          ? data.readOk
+          : Boolean(data['read-ok']),
+      readError: toStrArr(data.readError),
+      sideDetectedCount,
+      sideTotalCount,
+      sideMissing: toStrArr(data.sideMissing),
+      mainFound: {
+        timer: Boolean(mfRaw.timer),
+        balance: Boolean(mfRaw.balance),
+        dragon: Boolean(mfRaw.dragon),
+        tiger: Boolean(mfRaw.tiger),
+        tie: Boolean(mfRaw.tie),
+        dragonBtn: Boolean(mfRaw.dragonBtn),
+        tigerBtn: Boolean(mfRaw.tigerBtn),
+        tieBtn: Boolean(mfRaw.tieBtn),
+        amountInput: Boolean(mfRaw.amountInput),
+        chips: Boolean(mfRaw.chips),
+        confirmBtn: Boolean(mfRaw.confirmBtn),
+      },
+    };
+  }
+
+  handleBridgeMessage(event: {
+    origin: string;
+    source: MessageEventSource | null;
+    data: unknown;
+  }): boolean {
     if (!this.liveOrigin || event.origin !== this.liveOrigin) {
-      return;
+      return false;
     }
     const data = event.data as Record<string, unknown> | null;
     if (!data || typeof data !== 'object' || data.source !== 'HBB') {
-      return;
+      return false;
+    }
+
+    if (data.type === 'state') {
+      const sig = this.buildStateDedupSig(data);
+      if (sig && sig === this.liveLastStateDedupSig) {
+        return true;
+      }
+      if (sig) {
+        this.liveLastStateDedupSig = sig;
+      }
     }
 
     this.liveSource = event.source;
@@ -751,31 +1205,70 @@ export class DragonTigerEngine {
       this.applyExternalState(data);
     } else if (data.type === 'bet') {
       this.applyExternalBet(data);
+    } else if (data.type === 'autosetup-report') {
+      this.liveAutoSetupReport = this.parseAutoSetupReport(data);
+    }
+
+    // Auto-handshake: once origin is locked and first valid message arrives, push current settings once.
+    if (!this.liveSettingsAutoPushed) {
+      this.sendLiveSettings();
     }
 
     this.emit();
+    return true;
+  }
+
+  private handleIncomingMessage(event: MessageEvent): void {
+    this.handleBridgeMessage(event);
   }
 
   private applyExternalState(data: Record<string, unknown>): void {
-    const dragonTotal = sanitizeNonNeg(data.dragonTotal, this.liveTotals.Dragon);
-    const tigerTotal = sanitizeNonNeg(data.tigerTotal, this.liveTotals.Tiger);
-    const tieTotal = sanitizeNonNeg(data.tieTotal, this.liveTotals.Tie);
+    const prevTotals = {...this.liveTotals};
+    const prevPendingSum: SideStakes = {Dragon: 0, Tiger: 0, Tie: 0};
+    for (const p of this.livePendingBets) {
+      prevPendingSum[p.side] = Number((prevPendingSum[p.side] + p.amount).toFixed(2));
+    }
 
-    this.liveTotals = {
-      Dragon: dragonTotal,
-      Tiger: tigerTotal,
-      Tie: tieTotal,
+    const incomingTotals: SideStakes = {
+      Dragon: sanitizeNonNeg(
+        data.dragonTotal,
+        Math.max(0, prevTotals.Dragon - prevPendingSum.Dragon)
+      ),
+      Tiger: sanitizeNonNeg(
+        data.tigerTotal,
+        Math.max(0, prevTotals.Tiger - prevPendingSum.Tiger)
+      ),
+      Tie: sanitizeNonNeg(
+        data.tieTotal,
+        Math.max(0, prevTotals.Tie - prevPendingSum.Tie)
+      ),
     };
 
+    const prevTimer = this.timeRemaining;
+    const prevBalance = this.botBalance;
     const timer = sanitizeNonNeg(data.timer, this.timeRemaining);
     const balance = sanitizeNonNeg(data.balance, this.botBalance);
     this.timeRemaining = timer;
     this.botBalance = balance;
 
+    if (
+      this.liveHasSeenState &&
+      (timer !== prevTimer ||
+        balance !== prevBalance ||
+        incomingTotals.Dragon !== prevTotals.Dragon ||
+        incomingTotals.Tiger !== prevTotals.Tiger)
+    ) {
+      this.liveLastCoreChangeAt = Date.now();
+    }
+
     if (typeof data.running === 'boolean') {
       this.liveRunning = data.running;
       if (this.mode === 'LIVE') {
-        this.botEnabled = data.running && !this.killEngaged;
+        this.botEnabled =
+          data.running &&
+          !this.killEngaged &&
+          !this.dailyLossLimitHit &&
+          !this.lowBalanceHalted;
       }
     }
     if (typeof data.dryRun === 'boolean') {
@@ -785,39 +1278,109 @@ export class DragonTigerEngine {
       this.liveStatusText = sanitizeText(data.statusText, 96, 'Connected');
     }
 
+    if (data.autoSetupReport && typeof data.autoSetupReport === 'object') {
+      this.liveAutoSetupReport = this.parseAutoSetupReport(
+        data.autoSetupReport as Record<string, unknown>
+      );
+    }
+
+    const hasRoundId = data.roundId !== undefined && data.roundId !== null;
+    const rid = hasRoundId
+      ? sanitizeText(String(data.roundId), 32, this.liveExternalRoundId)
+      : this.liveExternalRoundId;
+    const isRollover =
+      hasRoundId && this.liveHasSeenState && rid !== this.liveExternalRoundId;
+
+    if (isRollover) {
+      this.settleRolledOverLiveRound(prevTotals);
+      this.archiveSideBetRound(prevTotals);
+      const hasReadError = (this.liveAutoSetupReport?.readError?.length ?? 0) > 0;
+      if (this.liveDryRun && !hasReadError) {
+        this.liveDryRunRoundsCompleted += 1;
+      }
+
+      this.botBetThisRound = 0;
+      this.botBetsCountThisRound = 0;
+      this.liveRoundBotBetTotal = 0;
+      this.liveBotStakes = {Dragon: 0, Tiger: 0, Tie: 0};
+      this.liveSeenBetKeys.clear();
+      this.livePendingBets = [];
+      this.liveRecentIncrease = {Dragon: 0, Tiger: 0, Tie: 0};
+      this.liveExternalRoundId = rid;
+      this.liveDragonCard = null;
+      this.liveTigerCard = null;
+      this.lastLiveCards = {dragon: null, tiger: null};
+      this.liveSideBetTotals = createEmptySideBetTotals();
+      this.liveSideBetAvailability = createDefaultMarketAvailability();
+      this.liveSideBetPayouts = {};
+      this.liveSideBetTimestamp = null;
+    }
+
+    const stillPending: LivePendingBet[] = [];
+    const pendingAdd: SideStakes = {Dragon: 0, Tiger: 0, Tie: 0};
+    for (const p of this.livePendingBets) {
+      if (
+        p.roundId === rid &&
+        incomingTotals[p.side] < p.baseTotal + p.amount - 1e-6
+      ) {
+        stillPending.push(p);
+        pendingAdd[p.side] = Number((pendingAdd[p.side] + p.amount).toFixed(2));
+      }
+    }
+    this.livePendingBets = stillPending;
+    this.liveTotals = {
+      Dragon: Number((incomingTotals.Dragon + pendingAdd.Dragon).toFixed(2)),
+      Tiger: Number((incomingTotals.Tiger + pendingAdd.Tiger).toFixed(2)),
+      Tie: Number((incomingTotals.Tie + pendingAdd.Tie).toFixed(2)),
+    };
+
     const expNow = this.computeExposure(this.liveTotals);
-    if (data.roundId !== undefined && data.roundId !== null) {
-      const rid = sanitizeText(String(data.roundId), 32, this.liveExternalRoundId);
-      if (this.liveHasSeenState && rid !== this.liveExternalRoundId) {
-        this.exposureHistory.push({
-          roundId: this.liveExternalRoundId,
-          winner: 'Tie',
-          peakExposure: this.peakExposureThisRound,
-          finalExposure: this.liveLastExposure,
-          botBetTotal: this.liveRoundBotBetTotal,
-          tablePnL: 0,
-          houseAccountPnL: 0,
-          playersOnlyPnL: 0,
-        });
-        if (this.exposureHistory.length > 36) {
-          this.exposureHistory.shift();
-        }
-        this.botBetThisRound = 0;
-        this.botBetsCountThisRound = 0;
-        this.liveRoundBotBetTotal = 0;
-        this.liveExternalRoundId = rid;
-        this.peakExposureThisRound = expNow;
-      } else if (!this.liveHasSeenState) {
-        this.liveExternalRoundId = rid;
-        this.peakExposureThisRound = expNow;
-      } else {
-        this.peakExposureThisRound = Math.max(this.peakExposureThisRound, expNow);
-      }
-      if (this.mode === 'LIVE') {
-        this.roundId = rid;
-      }
+    if (isRollover) {
+      this.liveRoundMaxTimer = Math.max(1, timer);
+      this.peakExposureThisRound = expNow;
+    } else if (hasRoundId && !this.liveHasSeenState) {
+      this.liveExternalRoundId = rid;
+      this.liveRoundMaxTimer = Math.max(1, timer);
+      this.peakExposureThisRound = expNow;
+      this.liveRecentIncrease = {Dragon: 0, Tiger: 0, Tie: 0};
     } else {
+      this.liveRoundMaxTimer = Math.max(this.liveRoundMaxTimer, timer, 1);
       this.peakExposureThisRound = Math.max(this.peakExposureThisRound, expNow);
+      if (this.liveHasSeenState) {
+        this.recordLiveIncrease(prevTotals);
+      }
+    }
+    if (hasRoundId && this.mode === 'LIVE') {
+      this.roundId = rid;
+    }
+
+    if ('dragonCard' in data) {
+      this.liveDragonCard = parseLiveCard(data.dragonCard);
+      if (this.liveDragonCard) {
+        this.lastLiveCards.dragon = this.liveDragonCard;
+      }
+    }
+    if ('tigerCard' in data) {
+      this.liveTigerCard = parseLiveCard(data.tigerCard);
+      if (this.liveTigerCard) {
+        this.lastLiveCards.tiger = this.liveTigerCard;
+      }
+    }
+
+    if ('sideBetTotals' in data || 'marketAvailability' in data) {
+      const parsedSideTotals = parseIncomingSideBetTotals(data.sideBetTotals);
+      const {availability, payouts} = parseIncomingSideBetAvailability(
+        data.marketAvailability,
+        data.sideBetPayouts,
+        parsedSideTotals
+      );
+      this.liveSideBetTotals = parsedSideTotals;
+      this.liveSideBetAvailability = availability;
+      this.liveSideBetPayouts = payouts;
+      this.liveSideBetTimestamp =
+        typeof data.timestamp === 'number' && Number.isFinite(data.timestamp)
+          ? data.timestamp
+          : Date.now();
     }
 
     this.liveHasSeenState = true;
@@ -835,6 +1398,173 @@ export class DragonTigerEngine {
     }
   }
 
+  private archiveSideBetRound(prevTotals: SideStakes): void {
+    const rid = this.liveExternalRoundId;
+    if (this.sideBetHistory.some((r) => r.roundId === rid)) {
+      return;
+    }
+    const mainTotal = Number(
+      (prevTotals.Dragon + prevTotals.Tiger + prevTotals.Tie).toFixed(2)
+    );
+    const ts = this.liveSideBetTimestamp ?? this.liveLastMessageAt ?? Date.now();
+    const record = buildSideBetRoundRecord(
+      rid,
+      mainTotal,
+      this.liveSideBetTotals,
+      this.liveSideBetAvailability,
+      ts
+    );
+    this.sideBetHistory.push(record);
+    if (this.sideBetHistory.length > 36) {
+      this.sideBetHistory.shift();
+    }
+  }
+
+  private recordLiveIncrease(prevTotals: SideStakes): void {
+    for (const side of ['Dragon', 'Tiger', 'Tie'] as const) {
+      if (this.liveTotals[side] > prevTotals[side]) {
+        this.liveRecentIncrease[side] += this.liveTotals[side] - prevTotals[side];
+      }
+    }
+  }
+
+  private settleRolledOverLiveRound(prevTotals: SideStakes): void {
+    const dCard = this.liveDragonCard ?? this.lastLiveCards.dragon;
+    const tCard = this.liveTigerCard ?? this.lastLiveCards.tiger;
+
+    if (dCard && tCard) {
+      const prevBot = this.liveBotStakes;
+      const prevPlayers: SideStakes = {
+        Dragon: Math.max(0, prevTotals.Dragon - prevBot.Dragon),
+        Tiger: Math.max(0, prevTotals.Tiger - prevBot.Tiger),
+        Tie: Math.max(0, prevTotals.Tie - prevBot.Tie),
+      };
+
+      const outcome = resolveRoundOutcome(
+        dCard,
+        tCard,
+        prevPlayers,
+        prevBot,
+        this.settings.payouts,
+        this.settings.safety.dtTieRefund
+      );
+
+      this.dailyTablePnL = Number((this.dailyTablePnL + outcome.tablePnL).toFixed(2));
+      this.dailyHouseAccountPnL = Number(
+        (this.dailyHouseAccountPnL + outcome.houseAccountPnL).toFixed(2)
+      );
+      this.dailyPlayersOnlyPnL = Number(
+        (this.dailyPlayersOnlyPnL + outcome.playersOnlyPnL).toFixed(2)
+      );
+
+      const liveSideStakes = createEmptySideBetStakes();
+      liveSideStakes.DragonBig = this.liveSideBetTotals.dragon.big ?? 0;
+      liveSideStakes.DragonSmall = this.liveSideBetTotals.dragon.small ?? 0;
+      liveSideStakes.TigerBig = this.liveSideBetTotals.tiger.big ?? 0;
+      liveSideStakes.TigerSmall = this.liveSideBetTotals.tiger.small ?? 0;
+      liveSideStakes.DragonOdd = this.liveSideBetTotals.dragon.odd ?? 0;
+      liveSideStakes.DragonEven = this.liveSideBetTotals.dragon.even ?? 0;
+      liveSideStakes.TigerOdd = this.liveSideBetTotals.tiger.odd ?? 0;
+      liveSideStakes.TigerEven = this.liveSideBetTotals.tiger.even ?? 0;
+      liveSideStakes.DragonRed = this.liveSideBetTotals.dragon.red ?? 0;
+      liveSideStakes.DragonBlack = this.liveSideBetTotals.dragon.black ?? 0;
+      liveSideStakes.TigerRed = this.liveSideBetTotals.tiger.red ?? 0;
+      liveSideStakes.TigerBlack = this.liveSideBetTotals.tiger.black ?? 0;
+      liveSideStakes.SuitedTie = this.liveSideBetTotals.suitedTie ?? 0;
+
+      const sideSettlement = settleSideBets(
+        liveSideStakes,
+        dCard,
+        tCard,
+        this.sideBetSettings
+      );
+      if (sideSettlement.totalStake > 0) {
+        this.lastSideBetResult = {
+          roundId: this.liveExternalRoundId,
+          lines: sideSettlement.lines.map((line) => ({
+            ...line,
+            label: SIDE_BET_LABELS[line.key],
+          })),
+          totalStake: sideSettlement.totalStake,
+          totalReturned: sideSettlement.totalReturned,
+          housePnL: sideSettlement.housePnL,
+        };
+        this.dailySideBetPnL = Number(
+          (this.dailySideBetPnL + sideSettlement.housePnL).toFixed(2)
+        );
+        this.dailySideBetTurnover = Number(
+          (this.dailySideBetTurnover + sideSettlement.totalStake).toFixed(2)
+        );
+        this.sideBetRoundsSettled += 1;
+      }
+
+      const exposureWithoutBot = this.computeExposure(prevPlayers);
+      const exposureWithBot = this.computeExposure(prevTotals);
+      this.cumulativeExposureWithoutBot = Number(
+        (this.cumulativeExposureWithoutBot + exposureWithoutBot).toFixed(2)
+      );
+      this.cumulativeExposureWithBot = Number(
+        (this.cumulativeExposureWithBot + exposureWithBot).toFixed(2)
+      );
+
+      const dailyLossUsed = Math.max(
+        0,
+        -(this.dailyPlayersOnlyPnL + this.dailySideBetPnL)
+      );
+      if (
+        this.settings.safety.maxDailyLoss > 0 &&
+        dailyLossUsed >= this.settings.safety.maxDailyLoss
+      ) {
+        this.dailyLossLimitHit = true;
+        this.botEnabled = false;
+        this.sendLiveCommand('stop');
+      }
+
+      this.lastLiveResult = {
+        roundId: this.liveExternalRoundId,
+        dragonCard: dCard,
+        tigerCard: tCard,
+        winner: outcome.winner,
+        totalTableStake: outcome.totalTableStake,
+        winnerTableStake: outcome.winnerTableStake,
+        payoutMultiplier: outcome.payoutMultiplier,
+        tablePnL: outcome.tablePnL,
+        houseAccountPnL: outcome.houseAccountPnL,
+        playersOnlyPnL: outcome.playersOnlyPnL,
+        exposureWithoutBot,
+        exposureWithBot,
+        rngNonce: 'LIVE',
+      };
+
+      this.exposureHistory.push({
+        roundId: this.liveExternalRoundId,
+        winner: outcome.winner,
+        peakExposure: Math.max(this.peakExposureThisRound, exposureWithoutBot),
+        finalExposure: exposureWithBot,
+        botBetTotal: this.liveRoundBotBetTotal,
+        tablePnL: outcome.tablePnL,
+        houseAccountPnL: outcome.houseAccountPnL,
+        playersOnlyPnL: outcome.playersOnlyPnL,
+      });
+    } else {
+      this.lastLiveResult = null;
+      this.exposureHistory.push({
+        roundId: this.liveExternalRoundId,
+        winner: 'Unknown',
+        peakExposure: this.peakExposureThisRound,
+        finalExposure: this.liveLastExposure,
+        botBetTotal: this.liveRoundBotBetTotal,
+        tablePnL: 0,
+        houseAccountPnL: 0,
+        playersOnlyPnL: 0,
+      });
+    }
+
+    if (this.exposureHistory.length > 36) {
+      this.exposureHistory.shift();
+    }
+  }
+
   private applyExternalBet(data: Record<string, unknown>): void {
     const sideRaw = data.side;
     if (sideRaw !== 'Dragon' && sideRaw !== 'Tiger' && sideRaw !== 'Tie') {
@@ -847,7 +1577,16 @@ export class DragonTigerEngine {
       data.roundId !== undefined && data.roundId !== null
         ? sanitizeText(String(data.roundId), 32, this.liveExternalRoundId)
         : this.liveExternalRoundId;
-    const time = sanitizeText(data.time, 24, formatTimeHMS(new Date()));
+
+    const rawTime =
+      typeof data.time === 'string' ? sanitizeText(data.time, 24, '') : '';
+    const betKey = `${roundId}::${sideRaw}::${amount}::${rawTime}`;
+    if (this.liveSeenBetKeys.has(betKey)) {
+      return;
+    }
+    this.liveSeenBetKeys.add(betKey);
+
+    const time = rawTime || formatTimeHMS(new Date());
     const reason = sanitizeText(data.reason, 64, 'Live bridge');
     const verification = sanitizeText(
       data.verification,
@@ -855,12 +1594,40 @@ export class DragonTigerEngine {
       this.liveDryRun ? 'dry-run' : 'live'
     );
 
-    const before = this.computeExposure(this.liveTotals);
-    const simulatedAfterTotals: SideStakes = {
-      ...this.liveTotals,
-      [sideRaw]: this.liveTotals[sideRaw] + amount,
-    };
-    const after = this.computeExposure(simulatedAfterTotals);
+    let before = 0;
+    let after = 0;
+    if (this.liveRecentIncrease[sideRaw] >= amount) {
+      this.liveRecentIncrease[sideRaw] = Number(
+        (this.liveRecentIncrease[sideRaw] - amount).toFixed(2)
+      );
+      after = this.computeExposure(this.liveTotals);
+      before = this.computeExposure({
+        ...this.liveTotals,
+        [sideRaw]: Math.max(0, this.liveTotals[sideRaw] - amount),
+      });
+    } else {
+      before = this.computeExposure(this.liveTotals);
+      const baseTotal = this.liveTotals[sideRaw];
+      this.liveTotals = {
+        ...this.liveTotals,
+        [sideRaw]: Number((baseTotal + amount).toFixed(2)),
+      };
+      this.livePendingBets.push({
+        roundId,
+        side: sideRaw,
+        amount,
+        baseTotal,
+      });
+      after = this.computeExposure(this.liveTotals);
+      this.liveLastExposure = after;
+      this.peakExposureThisRound = Math.max(this.peakExposureThisRound, before);
+    }
+
+    if (roundId === this.liveExternalRoundId || !this.liveHasSeenState) {
+      this.liveBotStakes[sideRaw] = Number(
+        (this.liveBotStakes[sideRaw] + amount).toFixed(2)
+      );
+    }
 
     this.botBetThisRound = Number((this.botBetThisRound + amount).toFixed(2));
     this.botBetsCountThisRound += 1;
@@ -880,6 +1647,14 @@ export class DragonTigerEngine {
     });
     if (this.auditLog.length > 150) {
       this.auditLog.length = 150;
+    }
+
+    if (!this.liveDryRun && verification === 'live-unverified') {
+      this.botEnabled = false;
+      this.liveRunning = false;
+      this.liveBalanceVerificationError =
+        'LIVE शर्त के बाद balance कम नहीं हुआ — सुरक्षा के लिए bot रोक दिया गया है। साइट पर तुरंत जांचें!';
+      this.sendLiveCommand('stop');
     }
   }
 
@@ -961,6 +1736,7 @@ export class DragonTigerEngine {
       {source: 'HBB-DASH', type: 'settings', payload},
       this.liveOrigin
     );
+    this.liveSettingsAutoPushed = true;
     return true;
   }
 
@@ -987,15 +1763,32 @@ export class DragonTigerEngine {
         }
         if (parsed && typeof parsed === 'object') {
           const obj = parsed as Record<string, unknown>;
+          if (obj.type === 'state' || !('type' in obj)) {
+            const sig = this.buildStateDedupSig(obj);
+            if (sig && sig === this.liveLastStateDedupSig) {
+              return {ok: true, message: 'Duplicate state snapshot ignored (no double-count).'};
+            }
+            if (sig) {
+              this.liveLastStateDedupSig = sig;
+            }
+          }
           this.liveLastMessageAt = Date.now();
           this.liveMessageCount += 1;
           if (obj.type === 'bet') {
             this.applyExternalBet(obj);
+          } else if (obj.type === 'autosetup-report') {
+            this.liveAutoSetupReport = this.parseAutoSetupReport(obj);
           } else {
             this.applyExternalState(obj);
           }
           this.emit();
-          return {ok: true, message: 'Imported live state JSON snapshot.'};
+          return {
+            ok: true,
+            message:
+              obj.type === 'autosetup-report'
+                ? 'Imported auto-setup report JSON.'
+                : 'Imported live state JSON snapshot.',
+          };
         }
       } catch {
         return {ok: false, message: 'Invalid JSON syntax.'};
@@ -1105,12 +1898,31 @@ export class DragonTigerEngine {
     this.emit();
   }
 
+  armLiveStarterCap(): number {
+    if (this.liveStarterCapActive) {
+      return this.liveStarterCapAmount;
+    }
+    const maxBet = Math.max(0, this.settings.safety.maxBetPerRound);
+    const step = Math.max(1, this.settings.safety.betStep);
+    const tenPct = Number((maxBet * 0.1).toFixed(2));
+    const starterCap = maxBet > 0 ? Math.min(tenPct, step) : 0;
+    this.liveStarterCapActive = true;
+    this.liveStarterCapAmount = starterCap;
+    this.settings.safety = {...this.settings.safety, maxBetPerRound: starterCap};
+    if (this.mode === 'LIVE') {
+      this.sendLiveSettings();
+    }
+    this.emit();
+    return starterCap;
+  }
+
   setBotEnabled(enabled: boolean): void {
     if (enabled && (this.dailyLossLimitHit || this.lowBalanceHalted)) {
       return;
     }
     if (enabled) {
       this.killEngaged = false;
+      this.liveBalanceVerificationError = '';
     }
     this.botEnabled = enabled;
 
@@ -1146,6 +1958,32 @@ export class DragonTigerEngine {
     );
     this.lastPlayerBetFeed = `Manual bet: +$${cleanAmount} ${side}`;
     this.evaluateBot();
+    this.emit();
+  }
+
+  placeManualSideBet(key: SideBetKey, amount: number): void {
+    if (this.mode !== 'SIMULATION' || this.phase !== 'BETTING') return;
+    if (!SIDE_BET_KEYS.includes(key)) return;
+    const cleanAmount = Math.max(1, Math.round(amount));
+    this.sideBetStakes[key] += cleanAmount;
+    this.lastPlayerBetFeed = `Manual side bet: +$${cleanAmount} ${SIDE_BET_LABELS[key]}`;
+    this.emit();
+  }
+
+  updateSideBetPayouts(partial: Partial<SideBetSettings['payouts']>): void {
+    this.sideBetSettings = {
+      ...this.sideBetSettings,
+      payouts: sanitizeSideBetPayouts(this.sideBetSettings.payouts, partial),
+    };
+    this.emit();
+  }
+
+  updateSideBetSevenRefund(value: number): void {
+    if (!Number.isFinite(value)) return;
+    this.sideBetSettings = {
+      ...this.sideBetSettings,
+      sevenRefund: Math.min(1, Math.max(0, Number(value))),
+    };
     this.emit();
   }
 
@@ -1210,13 +2048,19 @@ export class DragonTigerEngine {
     }
     if (partial.maxBetPerRound !== undefined && Number.isFinite(partial.maxBetPerRound)) {
       next.maxBetPerRound = Math.max(0, Number(partial.maxBetPerRound));
+      if (this.liveStarterCapActive && next.maxBetPerRound > this.liveStarterCapAmount) {
+        this.liveStarterCapActive = false;
+      }
     }
     if (partial.maxBetsPerRound !== undefined && Number.isFinite(partial.maxBetsPerRound)) {
       next.maxBetsPerRound = Math.max(1, Math.round(partial.maxBetsPerRound));
     }
     if (partial.maxDailyLoss !== undefined && Number.isFinite(partial.maxDailyLoss)) {
       next.maxDailyLoss = Math.max(1, Number(partial.maxDailyLoss));
-      const dailyLossUsed = Math.max(0, -this.dailyPlayersOnlyPnL);
+      const dailyLossUsed = Math.max(
+        0,
+        -(this.dailyPlayersOnlyPnL + this.dailySideBetPnL)
+      );
       if (dailyLossUsed < next.maxDailyLoss) {
         this.dailyLossLimitHit = false;
       }
@@ -1258,6 +2102,8 @@ export class DragonTigerEngine {
   }
 
   resetDailyRisk(): void {
+    this.dailySideBetPnL = 0;
+    this.dailySideBetTurnover = 0;
     this.dailyTablePnL = 0;
     this.dailyHouseAccountPnL = 0;
     this.dailyPlayersOnlyPnL = 0;
@@ -1294,9 +2140,35 @@ export class DragonTigerEngine {
     this.botStakes = {Dragon: 0, Tiger: 0, Tie: 0};
     this.botBetThisRound = 0;
     this.botBetsCountThisRound = 0;
+    this.lastSideBetResult = null;
+    this.dailySideBetPnL = 0;
+    this.dailySideBetTurnover = 0;
+    this.sideBetRoundsSettled = 0;
     this.liveHasSeenState = false;
     this.liveLastExposure = 0;
     this.liveRoundBotBetTotal = 0;
+    this.liveRoundMaxTimer = 30;
+    this.liveBotStakes = {Dragon: 0, Tiger: 0, Tie: 0};
+    this.liveSeenBetKeys.clear();
+    this.livePendingBets = [];
+    this.liveRecentIncrease = {Dragon: 0, Tiger: 0, Tie: 0};
+    this.liveDragonCard = null;
+    this.liveTigerCard = null;
+    this.lastLiveCards = {dragon: null, tiger: null};
+    this.lastLiveResult = null;
+    this.liveSideBetTotals = createEmptySideBetTotals();
+    this.liveSideBetAvailability = createDefaultMarketAvailability();
+    this.liveSideBetPayouts = {};
+    this.liveSideBetTimestamp = null;
+    this.liveLastStateDedupSig = '';
+    this.sideBetHistory = [];
+    this.liveAutoSetupReport = null;
+    this.liveSettingsAutoPushed = false;
+    this.liveLastCoreChangeAt = null;
+    this.liveDryRunRoundsCompleted = 0;
+    this.liveStarterCapActive = false;
+    this.liveStarterCapAmount = 0;
+    this.liveBalanceVerificationError = '';
     this.peakExposureThisRound = 0;
     this.dailyTablePnL = 0;
     this.dailyHouseAccountPnL = 0;
@@ -1316,6 +2188,34 @@ export class DragonTigerEngine {
 
   // ---- Snapshot ----
 
+  private getSideBetSnapshot(): SideBetSnapshot {
+    const stakes = {...this.sideBetStakes};
+    const settings: SideBetSettings = {
+      payouts: {...this.sideBetSettings.payouts},
+      sevenRefund: this.sideBetSettings.sevenRefund,
+    };
+    return {
+      available: this.mode === 'SIMULATION',
+      settings,
+      stakes,
+      totalStake: Number(
+        SIDE_BET_KEYS.reduce((sum, key) => sum + stakes[key], 0).toFixed(2)
+      ),
+      lines: SIDE_BET_KEYS.map((key) => ({
+        key,
+        label: SIDE_BET_LABELS[key],
+        payout: settings.payouts[key],
+        stake: stakes[key],
+        housePnLIfWins: sideBetHousePnLIfWins(key, stakes, settings),
+        houseEdge: sideBetHouseEdge(key, settings),
+      })),
+      lastResult: this.lastSideBetResult,
+      dailyHousePnL: this.dailySideBetPnL,
+      dailyTurnover: this.dailySideBetTurnover,
+      roundsSettled: this.sideBetRoundsSettled,
+    };
+  }
+
   getSnapshot(): SimulationSnapshot {
     const totalStakes = this.getTotalStakes();
     const totalTableStake =
@@ -1326,8 +2226,12 @@ export class DragonTigerEngine {
     const rows: SideLiveRow[] = sides.map((side) => {
       const payout = this.settings.payouts[side];
       const totalStake = totalStakes[side];
-      const pStake = this.mode === 'LIVE' ? totalStake : this.playerStakes[side];
-      const bStake = this.mode === 'LIVE' ? 0 : this.botStakes[side];
+      const bStake =
+        this.mode === 'LIVE' ? this.liveBotStakes[side] : this.botStakes[side];
+      const pStake =
+        this.mode === 'LIVE'
+          ? Math.max(0, Number((totalStake - bStake).toFixed(2)))
+          : this.playerStakes[side];
       let winnerPayout = totalStake * payout;
       if (side === 'Tie' && tieRefund > 0) {
         winnerPayout += tieRefund * (totalStakes.Dragon + totalStakes.Tiger);
@@ -1343,7 +2247,10 @@ export class DragonTigerEngine {
     });
 
     const currentExposure = this.computeExposure(totalStakes);
-    const dailyLossUsed = Math.max(0, -this.dailyPlayersOnlyPnL);
+    const dailyCombinedHousePnL = Number(
+      (this.dailyPlayersOnlyPnL + this.dailySideBetPnL).toFixed(2)
+    );
+    const dailyLossUsed = Math.max(0, -dailyCombinedHousePnL);
     const remainingBudget =
       this.mode === 'LIVE'
         ? this.settings.safety.maxBetPerRound
@@ -1368,6 +2275,9 @@ export class DragonTigerEngine {
     } else if (this.dailyLossLimitHit) {
       botStatusKind = 'halted';
       botStatusText = 'HALTED — Daily Loss Limit Hit';
+    } else if (this.liveBalanceVerificationError) {
+      botStatusKind = 'halted';
+      botStatusText = 'HALTED — Balance did not drop after LIVE bet';
     } else if (this.mode === 'LIVE') {
       if (this.liveRunning) {
         botStatusKind = 'active';
@@ -1408,6 +2318,16 @@ export class DragonTigerEngine {
       externalStatusText: this.liveStatusText,
       externalRoundId: this.liveExternalRoundId,
       messageCount: this.liveMessageCount,
+      settingsSynced: this.liveSettingsAutoPushed,
+      autoSetupReport: this.liveAutoSetupReport,
+    };
+
+    const liveWizard: LiveWizardTelemetry = {
+      lastCoreChangeAt: this.liveLastCoreChangeAt,
+      dryRunRoundsCompleted: this.liveDryRunRoundsCompleted,
+      liveStarterCapActive: this.liveStarterCapActive,
+      starterCapAmount: this.liveStarterCapAmount,
+      balanceVerificationError: this.liveBalanceVerificationError,
     };
 
     return {
@@ -1416,9 +2336,11 @@ export class DragonTigerEngine {
       phase: this.mode === 'LIVE' ? 'BETTING' : this.phase,
       timeRemaining: this.timeRemaining,
       phaseDuration:
-        this.phase === 'BETTING'
-          ? this.settings.bettingDurationSeconds
-          : this.settings.resultDurationSeconds,
+        this.mode === 'LIVE'
+          ? Math.max(1, this.liveRoundMaxTimer)
+          : this.phase === 'BETTING'
+            ? this.settings.bettingDurationSeconds
+            : this.settings.resultDurationSeconds,
       simulatePlayers: this.simulatePlayers,
       botEnabled: this.botEnabled,
       killEngaged: this.killEngaged,
@@ -1429,11 +2351,15 @@ export class DragonTigerEngine {
       botBalance: this.botBalance,
       startingBotBalance: STARTING_BOT_BALANCE,
       playerStakes:
-        this.mode === 'LIVE' ? {...this.liveTotals} : {...this.playerStakes},
-      botStakes:
         this.mode === 'LIVE'
-          ? {Dragon: 0, Tiger: 0, Tie: 0}
-          : {...this.botStakes},
+          ? {
+              Dragon: Math.max(0, this.liveTotals.Dragon - this.liveBotStakes.Dragon),
+              Tiger: Math.max(0, this.liveTotals.Tiger - this.liveBotStakes.Tiger),
+              Tie: Math.max(0, this.liveTotals.Tie - this.liveBotStakes.Tie),
+            }
+          : {...this.playerStakes},
+      botStakes:
+        this.mode === 'LIVE' ? {...this.liveBotStakes} : {...this.botStakes},
       totalStakes,
       totalTableStake,
       currentExposure,
@@ -1448,6 +2374,7 @@ export class DragonTigerEngine {
       dailyTablePnL: this.dailyTablePnL,
       dailyHouseAccountPnL: this.dailyHouseAccountPnL,
       dailyPlayersOnlyPnL: this.dailyPlayersOnlyPnL,
+      dailyCombinedHousePnL,
       dailyLossUsed,
       cumulativeExposureWithoutBot: this.cumulativeExposureWithoutBot,
       cumulativeExposureWithBot: this.cumulativeExposureWithBot,
@@ -1459,10 +2386,58 @@ export class DragonTigerEngine {
       },
       rows,
       lastResult: this.lastResult,
+      lastLiveResult: this.lastLiveResult,
       auditLog: [...this.auditLog],
       exposureHistory: [...this.exposureHistory],
       lastPlayerBetFeed: this.lastPlayerBetFeed,
       live,
+      liveWizard,
+      liveCards: {
+        dragon: this.liveDragonCard,
+        tiger: this.liveTigerCard,
+      },
+      sideBetTotals:
+        this.mode === 'LIVE'
+          ? {
+              dragon: {
+                big: this.liveSideBetTotals.dragon.big ?? null,
+                small: this.liveSideBetTotals.dragon.small ?? null,
+                even: this.liveSideBetTotals.dragon.even,
+                odd: this.liveSideBetTotals.dragon.odd,
+                red: this.liveSideBetTotals.dragon.red,
+                black: this.liveSideBetTotals.dragon.black,
+                ranks: {...this.liveSideBetTotals.dragon.ranks},
+              },
+              tiger: {
+                big: this.liveSideBetTotals.tiger.big ?? null,
+                small: this.liveSideBetTotals.tiger.small ?? null,
+                even: this.liveSideBetTotals.tiger.even,
+                odd: this.liveSideBetTotals.tiger.odd,
+                red: this.liveSideBetTotals.tiger.red,
+                black: this.liveSideBetTotals.tiger.black,
+                ranks: {...this.liveSideBetTotals.tiger.ranks},
+              },
+              pair: this.liveSideBetTotals.pair,
+              suitedTie: this.liveSideBetTotals.suitedTie ?? null,
+            }
+          : createEmptySideBetTotals(),
+      sideBetAvailability:
+        this.mode === 'LIVE'
+          ? {...this.liveSideBetAvailability}
+          : createDefaultMarketAvailability(),
+      sideBetPayouts:
+        this.mode === 'LIVE' ? {...this.liveSideBetPayouts} : {},
+      sideBetSummary: summarizeSideBetTotals(
+        totalTableStake,
+        this.mode === 'LIVE' ? this.liveSideBetTotals : createEmptySideBetTotals(),
+        this.mode === 'LIVE'
+          ? this.liveSideBetAvailability
+          : createDefaultMarketAvailability(),
+        this.mode === 'LIVE' ? this.liveSideBetTimestamp : null,
+        nowMs
+      ),
+      sideBetHistory: [...this.sideBetHistory],
+      sideBets: this.getSideBetSnapshot(),
     };
   }
 }

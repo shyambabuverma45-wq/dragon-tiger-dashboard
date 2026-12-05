@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import {after, test} from 'node:test';
+import {buildInstallScript} from './installScript.ts';
+import {createAgentExpressApp} from './serverApp.ts';
+
+const BASE_SCRIPT = fs.readFileSync(
+  new URL('../../public/hbb-mobile.user.js', import.meta.url),
+  'utf8'
+);
+
+const tempDirs: string[] = [];
+
+after(() => {
+  for (const dir of tempDirs) {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('buildInstallScript sets @match line and PRESET {dashboardUrl, autoSetup:true}', () => {
+  const res = buildInstallScript(
+    BASE_SCRIPT,
+    'https://table.example.com/live/dt?table=1',
+    'https://dash.example.com'
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.siteOrigin, 'https://table.example.com');
+  assert.match(res.script, /^\/\/ @match\s+https:\/\/table\.example\.com\/\*$/m);
+  assert.match(
+    res.script,
+    /var PRESET = \{"dashboardUrl":"https:\/\/dash\.example\.com\/","autoSetup":true\}; \/\/ __HBB_PRESET__/
+  );
+  assert.doesNotThrow(() => new Function('module', 'exports', res.script));
+});
+
+test('buildInstallScript rejects wildcard *, non-local http, empty, and javascript: URLs', () => {
+  for (const bad of ['', '*', 'https://*.example.com', 'http://table.example.com', 'javascript:alert(1)']) {
+    const res = buildInstallScript(BASE_SCRIPT, bad, 'https://dash.example.com');
+    assert.equal(res.ok, false, `Expected failure for "${bad}"`);
+    assert.equal(res.script, '');
+  }
+  const localHttp = buildInstallScript(BASE_SCRIPT, 'http://localhost:8080/game', 'http://localhost:3000');
+  assert.equal(localHttp.ok, true);
+  assert.equal(localHttp.siteOrigin, 'http://localhost:8080');
+});
+
+test('buildInstallScript treats "$" safely via function replacers', () => {
+  const dollarSite = 'https://site.example.com/?q=$&$$$1$\'';
+  const dollarDash = 'https://dash$$.example.com';
+  const res = buildInstallScript(BASE_SCRIPT, dollarSite, dollarDash);
+  assert.equal(res.ok, true);
+  assert.equal(res.siteOrigin, 'https://site.example.com');
+  assert.match(
+    res.script,
+    /var PRESET = \{"dashboardUrl":"https:\/\/dash\$\$\.example\.com\/","autoSetup":true\}; \/\/ __HBB_PRESET__/
+  );
+  assert.ok(!res.script.includes('// @match        https://YOUR-SITE.example/*'));
+  assert.doesNotThrow(() => new Function('module', 'exports', res.script));
+});
+
+test('GET /install/hbb.user.js serves personalized script with x-forwarded headers and 400 on bad site', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hbb-install-route-'));
+  tempDirs.push(dir);
+  fs.mkdirSync(path.join(dir, 'public'), {recursive: true});
+  fs.writeFileSync(path.join(dir, 'public', 'hbb-mobile.user.js'), BASE_SCRIPT, 'utf8');
+
+  const {app} = createAgentExpressApp({workspaceRoot: dir});
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const okRes = await fetch(
+      `${baseUrl}/install/hbb.user.js?site=${encodeURIComponent('https://game.example.com/room?token=abc&password=never_include_me')}`,
+      {
+        headers: {
+          'x-forwarded-proto': 'https',
+          'x-forwarded-host': 'proxy.dash.example.com',
+        },
+      }
+    );
+    assert.equal(okRes.status, 200);
+    assert.match(okRes.headers.get('content-type') || '', /text\/javascript/);
+    assert.equal(okRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(okRes.headers.get('content-disposition'), null);
+    assert.equal(okRes.headers.get('cache-control'), 'no-store');
+    const body = await okRes.text();
+    assert.match(body, /^\/\/ @match\s+https:\/\/game\.example\.com\/\*$/m);
+    assert.match(
+      body,
+      /var PRESET = \{"dashboardUrl":"https:\/\/proxy\.dash\.example\.com\/","autoSetup":true\};/
+    );
+    assert.equal(body.includes('never_include_me'), false);
+    const presetMatch = body.match(/var PRESET = (\{.*\}); \/\/ __HBB_PRESET__/);
+    assert.ok(presetMatch);
+    assert.equal(presetMatch[1].toLowerCase().includes('password'), false);
+
+    const downloadRes = await fetch(
+      `${baseUrl}/install/hbb.user.js?site=${encodeURIComponent('https://game.example.com/room')}&download=1`,
+      {
+        headers: {
+          'x-forwarded-proto': 'https',
+          'x-forwarded-host': 'proxy.dash.example.com',
+        },
+      }
+    );
+    assert.equal(downloadRes.status, 200);
+    assert.match(downloadRes.headers.get('content-type') || '', /text\/javascript/);
+    assert.equal(downloadRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(
+      downloadRes.headers.get('content-disposition'),
+      'attachment; filename="hbb-my-site.user.js"'
+    );
+    assert.equal(downloadRes.headers.get('cache-control'), 'no-store');
+
+    const badRes = await fetch(
+      `${baseUrl}/install/hbb.user.js?site=${encodeURIComponent('javascript:alert(1)')}`
+    );
+    assert.equal(badRes.status, 400);
+    assert.equal(badRes.headers.get('cache-control'), 'no-store');
+    assert.equal(badRes.headers.get('x-content-type-options'), 'nosniff');
+
+    const credRes = await fetch(
+      `${baseUrl}/install/hbb.user.js?site=${encodeURIComponent('https://admin:secretpass@game.example.com')}`
+    );
+    assert.equal(credRes.status, 400);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

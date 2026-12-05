@@ -1,0 +1,267 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+
+import {JSDOM} from 'jsdom';
+
+interface Found {
+  group: string;
+  key: string;
+  sel: string;
+  preview: string;
+}
+interface Detected {
+  sel: Record<string, string>;
+  bet: Record<string, string>;
+  sideSel: Record<string, string>;
+  chips: string;
+  found: Found[];
+  sideFound: Found[];
+  sideMissing: string[];
+  sideExtendedFound?: Found[];
+  sideExtendedMissing?: string[];
+  missing: string[];
+}
+interface LoginForm {
+  user: HTMLInputElement | null;
+  pass: HTMLInputElement;
+  btn: HTMLElement | null;
+}
+interface SideBetsReadResult {
+  totals: {
+    dragon: Record<string, unknown>;
+    tiger: Record<string, unknown>;
+    pair: number | null;
+    suitedTie: number | null;
+  };
+  availability: Record<string, {available: boolean; status: string}>;
+  availableCount: number;
+}
+interface Core {
+  autoDetect: (doc: Document) => Detected;
+  findLoginForm: (doc: Document) => LoginForm | null;
+  readSideBets: (opts: {selectors: Record<string, string>}, doc: Document, win: Window | null) => SideBetsReadResult;
+}
+
+const mod: {exports: Record<string, unknown>} = {exports: {}};
+new Function(
+  'module',
+  'exports',
+  readFileSync(new URL('../../public/hbb-mobile.user.js', import.meta.url), 'utf8')
+)(mod, mod.exports);
+const core = mod.exports as unknown as Core;
+
+function page(html: string): Document {
+  return new JSDOM(`<!doctype html><html><body>${html}</body></html>`).window
+    .document;
+}
+
+const TABLE_A = `
+  <header><span class="wallet-balance">₹ 9,850.50</span><span class="round-no">Round 20481</span></header>
+  <div class="countdown">00:14</div>
+  <div class="bet-areas">
+    <div class="bet-area dragon-area"><div class="name">Dragon</div><div class="odds">1:1</div><div class="total-bet">12,400</div></div>
+    <div class="bet-area tie-area"><div class="name">Tie</div><div class="odds">1:8</div><div class="total-bet">900</div></div>
+    <div class="bet-area tiger-area"><div class="name">Tiger</div><div class="odds">1:1</div><div class="total-bet">8,150</div></div>
+  </div>
+  <div class="chips"><button class="chip">10</button><button class="chip">50</button><button class="chip">100</button><button class="chip">500</button></div>
+  <button class="confirm-btn">Confirm</button>
+  <div class="cards"><div class="dragon-card">K♠</div><div class="tiger-card">7♥</div></div>
+`;
+
+test('autoDetect finds timer, balance, totals, bet buttons, chips, confirm and cards', () => {
+  const doc = page(TABLE_A);
+  const r = core.autoDetect(doc);
+  const text = (sel: string) => doc.querySelector(sel)?.textContent?.trim();
+
+  assert.equal(text(r.sel.timer), '00:14');
+  assert.equal(text(r.sel.balance), '₹ 9,850.50');
+  assert.equal(text(r.sel.dragon), '12,400'); // total, not the 1:1 odds
+  assert.equal(text(r.sel.tiger), '8,150');
+  assert.equal(text(r.sel.tie), '900');
+  assert.equal(text(r.sel.roundId), 'Round 20481');
+  assert.equal(text(r.sel.dragonCard), 'K♠');
+  assert.equal(text(r.sel.tigerCard), '7♥');
+  assert.deepEqual(r.missing, []);
+
+  assert.ok(doc.querySelector(r.bet.dragonBtn)?.classList.contains('bet-area'));
+  assert.ok(doc.querySelector(r.bet.tigerBtn)?.classList.contains('bet-area'));
+  assert.equal(text(r.bet.confirmBtn), 'Confirm');
+
+  const chips = JSON.parse(r.chips) as Record<string, string>;
+  assert.deepEqual(Object.keys(chips).sort((a, b) => Number(a) - Number(b)), ['10', '50', '100', '500']);
+  assert.equal(doc.querySelector(chips['100'])?.textContent, '100');
+});
+
+test('autoDetect: amount input wins over chips and odds are never used as totals', () => {
+  const doc = page(`
+    <div class="timer">25</div><div id="bal">Balance</div><span class="v">1000</span>
+    <table><tr><td>Dragon</td><td>2.00</td><td class="amount">300</td></tr></table>
+    <table><tr><td>Tiger</td><td>2.00</td><td class="amount">700</td></tr></table>
+    <input type="number" placeholder="Enter amount" />
+  `);
+  const r = core.autoDetect(doc);
+  assert.equal(doc.querySelector(r.sel.dragon)?.textContent, '300');
+  assert.equal(doc.querySelector(r.sel.tiger)?.textContent, '700');
+  assert.equal(doc.querySelector(r.sel.timer)?.textContent, '25');
+  assert.ok(r.bet.amountInput);
+  assert.equal(r.chips, '');
+});
+
+test('autoDetect reports missing required fields on an unrelated page', () => {
+  const r = core.autoDetect(page('<h1>Welcome</h1><p>Please log in to continue</p>'));
+  assert.deepEqual(r.missing.sort(), ['balance', 'dragon', 'tiger', 'timer']);
+  assert.equal(r.found.length, 0);
+  assert.equal(r.sideFound.length, 0);
+  assert.equal(r.sideMissing.length, 35);
+});
+
+test('autoDetect never invents a player-count number as a total', () => {
+  const doc = page(`
+    <div class="side"><b>Dragon</b><span class="players">24 players</span></div>
+    <div class="side"><b>Tiger</b><span class="players">31 players</span></div>
+    <div class="countdown">00:09</div>
+  `);
+  const r = core.autoDetect(doc);
+  assert.equal(r.sel.dragon, undefined);
+  assert.equal(r.sel.tiger, undefined);
+  assert.ok(r.missing.includes('dragon'));
+});
+
+test('autoDetect detects and verifies all 35 side-bet markets while skipping locked/hidden/invalid ones', () => {
+  const ranks = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+  const dragonRankCells = ranks
+    .map((rk, i) => `<div class="sb-cell"><span>${rk}</span><span class="amt">${(i + 1) * 10}</span></div>`)
+    .join('');
+  const tigerRankCells = ranks
+    .map((rk, i) => `<div class="sb-cell"><span>${rk}</span><span class="amt">${(i + 1) * 15}</span></div>`)
+    .join('');
+
+  const doc = page(`
+    ${TABLE_A}
+    <div class="side-bets-board">
+      <div class="sb-pair"><span>Pair</span><span class="amt">450</span></div>
+      <div class="dragonSide">
+        <div class="sb-cell"><span>Even</span><span class="amt">1,200</span></div>
+        <div class="sb-cell"><span>Odd</span><span class="amt">800</span></div>
+        <div class="sb-cell"><span>Red</span><span class="amt">600</span></div>
+        <div class="sb-cell"><span>Black</span><span class="amt">550</span></div>
+        ${dragonRankCells}
+      </div>
+      <div class="tigerSide">
+        <div class="sb-cell"><span>Even</span><span class="amt">920</span></div>
+        <div class="sb-cell"><span>Odd</span><span class="amt">740</span></div>
+        <div class="sb-cell"><span>Red</span><span class="amt">410</span></div>
+        <div class="sb-cell"><span>Black</span><span class="amt">390</span></div>
+        ${tigerRankCells}
+      </div>
+    </div>
+  `);
+
+  const r = core.autoDetect(doc);
+  assert.equal(r.sideFound.length, 35);
+  assert.equal(r.sideMissing.length, 0);
+  assert.equal(doc.querySelector(r.sideSel['dragon.even'])?.textContent, '1,200');
+  assert.equal(doc.querySelector(r.sideSel['tiger.black'])?.textContent, '390');
+  assert.equal(doc.querySelector(r.sideSel.pair)?.textContent, '450');
+  assert.equal(doc.querySelector(r.sideSel['dragon.rank.A'])?.textContent, '10');
+  assert.equal(doc.querySelector(r.sideSel['tiger.rank.K'])?.textContent, '195');
+
+  // Locked or hidden side-bet elements must NOT verify as active
+  const docPartial = page(`
+    ${TABLE_A}
+    <div class="sb-row"><span>Dragon Even</span><span class="amt">500</span></div>
+    <div class="sb-row"><span>Dragon Odd</span><span class="amt locked">300</span></div>
+    <div class="sb-row"><span>Pair</span><span class="amt" style="display:none">200</span></div>
+  `);
+  const partial = core.autoDetect(docPartial);
+  assert.ok(partial.sideSel['dragon.even']);
+  assert.equal(partial.sideSel['dragon.odd'], undefined);
+  assert.equal(partial.sideSel.pair, undefined);
+  assert.ok(partial.sideMissing.includes('dragon.odd'));
+  assert.ok(partial.sideMissing.includes('pair'));
+});
+
+test('findLoginForm locates id field, password field and submit button', () => {
+  const doc = page(`
+    <form><input type="text" name="user" /><input type="password" name="pw" />
+    <button type="submit">Login</button></form>
+  `);
+  const f = core.findLoginForm(doc);
+  assert.ok(f);
+  assert.equal(f?.user?.getAttribute('name'), 'user');
+  assert.equal(f?.pass.getAttribute('name'), 'pw');
+  assert.equal(f?.btn?.textContent, 'Login');
+  assert.equal(core.findLoginForm(page('<div>no form</div>')), null);
+});
+
+import {buildPersonalizedScript} from '../ui/userscriptPreset.ts';
+
+const BASE = readFileSync(new URL('../../public/hbb-mobile.user.js', import.meta.url), 'utf8');
+
+test('personalized script sets @match, preset dashboard, autoSetup and keeps it valid JS', () => {
+  const r = buildPersonalizedScript(BASE, 'https://my-site.com/game?x=1', 'https://dash.example.com');
+  assert.ok(r.ok);
+  assert.equal(r.siteOrigin, 'https://my-site.com');
+  assert.match(r.script, /\/\/ @match\s+https:\/\/my-site\.com\/\*/);
+  assert.match(r.script, /var PRESET = \{"dashboardUrl":"https:\/\/dash\.example\.com\/","autoSetup":true\};/);
+  assert.doesNotThrow(() => new Function('module', 'exports', r.script));
+  assert.ok(!/password|passwd/i.test(r.script.split('PRESET')[1].split('\n')[0]));
+});
+
+test('personalized script rejects empty, wildcard and plain-http (non-local) sites', () => {
+  assert.equal(buildPersonalizedScript(BASE, '', '').ok, false);
+  assert.equal(buildPersonalizedScript(BASE, '*', '').ok, false);
+  assert.equal(buildPersonalizedScript(BASE, 'http://my-site.com', '').ok, false);
+  assert.equal(buildPersonalizedScript(BASE, 'http://localhost:8080', '').ok, true);
+});
+
+test('autoDetect reads Dragon/Tiger Big, Small, Odd, Even, Red, Black, and Suited Tie and ignores odds or player counts', () => {
+  const doc = page(`
+    ${TABLE_A}
+    <div class="side-bets-board">
+      <div class="sb-cell"><span>Suited Tie</span><span class="odds">50:1</span><span class="amt">₹ 250</span></div>
+      <div class="dragonSide">
+        <div class="sb-cell"><span>Big</span><span class="odds">1.95</span><span class="amt">₹ 1,400</span></div>
+        <div class="sb-cell"><span>Small</span><span class="players">18 players</span><span class="amt">₹ 950</span></div>
+        <div class="sb-cell"><span>Odd</span><span class="odds">2.00</span></div>
+        <div class="sb-cell"><span>Even</span><span class="players">24 players</span></div>
+      </div>
+      <div class="tigerSide">
+        <div class="sb-cell"><span>Big</span><span class="amt">₹ 1,100</span></div>
+        <div class="sb-cell"><span>Small</span><span class="amt">₹ 640</span></div>
+        <div class="sb-cell"><span>Red</span><span class="odds">1:1</span><span class="amt">₹ 780</span></div>
+        <div class="sb-cell"><span>Black</span><span class="odds">2x</span></div>
+      </div>
+    </div>
+  `);
+
+  const r = core.autoDetect(doc);
+  assert.equal(doc.querySelector(r.sideSel['dragon.big'])?.textContent, '₹ 1,400');
+  assert.equal(doc.querySelector(r.sideSel['dragon.small'])?.textContent, '₹ 950');
+  assert.equal(doc.querySelector(r.sideSel['tiger.big'])?.textContent, '₹ 1,100');
+  assert.equal(doc.querySelector(r.sideSel['tiger.small'])?.textContent, '₹ 640');
+  assert.equal(doc.querySelector(r.sideSel['tiger.red'])?.textContent, '₹ 780');
+  assert.equal(doc.querySelector(r.sideSel.suitedTie)?.textContent, '₹ 250');
+
+  // Odds (2.00, 2x) and player counts (24 players) must NEVER be selected or returned as 0
+  assert.equal(r.sideSel['dragon.odd'], undefined);
+  assert.equal(r.sideSel['dragon.even'], undefined);
+  assert.equal(r.sideSel['tiger.black'], undefined);
+  assert.ok(r.sideMissing.includes('dragon.odd'));
+  assert.ok(r.sideMissing.includes('dragon.even'));
+  assert.ok(r.sideMissing.includes('tiger.black'));
+
+  const read = core.readSideBets({selectors: r.sideSel}, doc, doc.defaultView);
+  assert.equal(read.totals.dragon.big, 1400);
+  assert.equal(read.totals.dragon.small, 950);
+  assert.equal(read.totals.tiger.big, 1100);
+  assert.equal(read.totals.tiger.small, 640);
+  assert.equal(read.totals.tiger.red, 780);
+  assert.equal(read.totals.suitedTie, 250);
+  assert.equal(read.totals.dragon.odd, null);
+  assert.equal(read.totals.dragon.even, null);
+  assert.equal(read.totals.tiger.black, null);
+  assert.equal(read.availability['dragon.odd'].status, 'missing_selector');
+});
+

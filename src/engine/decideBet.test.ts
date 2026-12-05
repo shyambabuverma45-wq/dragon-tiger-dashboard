@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import test from 'node:test';
 
 import type {SimulationSettings} from '../types.ts';
+import {
+  applySelfTestSettings,
+  createDefaultSelfTestSettings,
+  evaluateSelfTestRoundHedge,
+} from '../ui/selfTestHelpers.ts';
 import {
   decideBet,
   DragonTigerEngine,
@@ -291,3 +297,996 @@ test('Live state roundId rollover records exposureHistory and resets round bet c
   assert.equal(snap.exposureHistory[0].finalExposure, 400);
   assert.equal(snap.exposureHistory[0].botBetTotal, 400);
 });
+
+test('Live round settlement: Dragon rank > Tiger rank resolves Dragon win and updates daily P&L', () => {
+  const engine = new DragonTigerEngine();
+  engine.setMode('LIVE');
+
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      roundId: 'L-1',
+      timer: 10,
+      balance: 10000,
+      dragonTotal: 500,
+      tigerTotal: 200,
+      tieTotal: 50,
+      running: true,
+      dryRun: true,
+    })
+  );
+  engine.importManualData(
+    JSON.stringify({
+      type: 'bet',
+      roundId: 'L-1',
+      side: 'Tiger',
+      amount: 300,
+      reason: 'Tiger lower',
+      verification: 'dry-run',
+    })
+  );
+  // Deal cards in last 3s (Dragon K=13 > Tiger 4=4)
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      roundId: 'L-1',
+      timer: 2,
+      balance: 10000,
+      dragonTotal: 500,
+      tigerTotal: 500,
+      tieTotal: 50,
+      running: true,
+      dryRun: true,
+      dragonCard: {rank: 13, suit: '♠'},
+      tigerCard: {rank: 4, suit: '♥'},
+    })
+  );
+  // Even if a final tick omits/nulls cards before rollover, lastLiveCards preserves them
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      roundId: 'L-1',
+      timer: 0,
+      balance: 10000,
+      dragonTotal: 500,
+      tigerTotal: 500,
+      tieTotal: 50,
+      running: true,
+      dryRun: true,
+      dragonCard: null,
+      tigerCard: null,
+    })
+  );
+
+  // Rollover to L-2
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      roundId: 'L-2',
+      timer: 30,
+      balance: 10000,
+      dragonTotal: 0,
+      tigerTotal: 0,
+      tieTotal: 0,
+      running: true,
+      dryRun: true,
+    })
+  );
+
+  const snap = engine.getSnapshot();
+  assert.equal(snap.exposureHistory.length, 1);
+  const rec = snap.exposureHistory[0];
+  // Table pool = 1050, return = 2*500 = 1000 => +50
+  // Bot staked 300 on Tiger (lost) => -300
+  // Players staked D:500, T:200, Tie:50 (pool 750), return = 1000 => -250
+  assert.equal(rec.winner, 'Dragon');
+  assert.equal(rec.tablePnL, 50);
+  assert.equal(rec.houseAccountPnL, -300);
+  assert.equal(rec.playersOnlyPnL, -250);
+  assert.equal(snap.dailyTablePnL, 50);
+  assert.equal(snap.dailyHouseAccountPnL, -300);
+  assert.equal(snap.dailyPlayersOnlyPnL, -250);
+  assert.ok(snap.lastLiveResult);
+  assert.equal(snap.lastLiveResult.winner, 'Dragon');
+  assert.equal(snap.lastLiveResult.roundId, 'L-1');
+  assert.equal(snap.liveCards.dragon, null);
+  assert.equal(snap.liveCards.tiger, null);
+});
+
+test('Live round settlement: equal rank resolves Tie with dtTieRefund P&L', () => {
+  const engine = new DragonTigerEngine();
+  engine.setMode('LIVE');
+  engine.updateSafety({dtTieRefund: 0.5});
+
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      roundId: 'T-1',
+      timer: 10,
+      balance: 10000,
+      dragonTotal: 400,
+      tigerTotal: 200,
+      tieTotal: 10,
+      running: true,
+      dryRun: true,
+    })
+  );
+  engine.importManualData(
+    JSON.stringify({
+      type: 'bet',
+      roundId: 'T-1',
+      side: 'Tiger',
+      amount: 200,
+      reason: 'Tiger lower',
+      verification: 'dry-run',
+    })
+  );
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      roundId: 'T-1',
+      timer: 2,
+      balance: 10000,
+      dragonTotal: 400,
+      tigerTotal: 400,
+      tieTotal: 10,
+      running: true,
+      dryRun: true,
+      dragonCard: {rank: 7, suit: '♠'},
+      tigerCard: {rank: 7, suit: '♦'},
+    })
+  );
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      roundId: 'T-2',
+      timer: 30,
+      balance: 10000,
+      dragonTotal: 0,
+      tigerTotal: 0,
+      tieTotal: 0,
+      running: true,
+      dryRun: true,
+    })
+  );
+
+  const snap = engine.getSnapshot();
+  const rec = snap.exposureHistory[0];
+  // Table: pool 810, return = 9*10 + 0.5*(400+400) = 90 + 400 = 490 => tablePnL = +320
+  // Bot: staked T:200, return = 0.5*200 = 100 => houseAccountPnL = -100
+  // Players: pool 610 (D:400, T:200, Tie:10), return = 9*10 + 0.5*(400+200) = 390 => playersOnlyPnL = +220
+  assert.equal(rec.winner, 'Tie');
+  assert.equal(rec.tablePnL, 320);
+  assert.equal(rec.houseAccountPnL, -100);
+  assert.equal(rec.playersOnlyPnL, 220);
+  assert.equal(snap.dailyTablePnL, 320);
+  assert.equal(snap.dailyHouseAccountPnL, -100);
+  assert.equal(snap.dailyPlayersOnlyPnL, 220);
+});
+
+test('Live round settlement: missing cards record Unknown with 0 P&L and leave daily totals unchanged', () => {
+  const engine = new DragonTigerEngine();
+  engine.setMode('LIVE');
+
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      roundId: 'U-1',
+      timer: 10,
+      balance: 10000,
+      dragonTotal: 600,
+      tigerTotal: 100,
+      tieTotal: 0,
+      running: true,
+      dryRun: true,
+    })
+  );
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      roundId: 'U-2',
+      timer: 30,
+      balance: 10000,
+      dragonTotal: 50,
+      tigerTotal: 50,
+      tieTotal: 0,
+      running: true,
+      dryRun: true,
+    })
+  );
+
+  const snap = engine.getSnapshot();
+  assert.equal(snap.exposureHistory.length, 1);
+  const rec = snap.exposureHistory[0];
+  assert.equal(rec.winner, 'Unknown');
+  assert.equal(rec.tablePnL, 0);
+  assert.equal(rec.houseAccountPnL, 0);
+  assert.equal(rec.playersOnlyPnL, 0);
+  assert.equal(snap.dailyTablePnL, 0);
+  assert.equal(snap.dailyHouseAccountPnL, 0);
+  assert.equal(snap.dailyPlayersOnlyPnL, 0);
+  assert.equal(snap.lastLiveResult, null);
+});
+
+test('Live round settlement: hitting maxDailyLoss halts bot in Live mode', () => {
+  const engine = new DragonTigerEngine();
+  engine.setMode('LIVE');
+  engine.updateSafety({maxDailyLoss: 500});
+
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      roundId: 'DL-1',
+      timer: 2,
+      balance: 10000,
+      dragonTotal: 800,
+      tigerTotal: 100,
+      tieTotal: 0,
+      running: true,
+      dryRun: true,
+      dragonCard: {rank: 12, suit: '♣'},
+      tigerCard: {rank: 3, suit: '♥'},
+    })
+  );
+  // Rollover: playersOnlyPnL = 900 - 2*800 = -700 (daily loss 700 >= maxDailyLoss 500)
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      roundId: 'DL-2',
+      timer: 30,
+      balance: 10000,
+      dragonTotal: 100,
+      tigerTotal: 100,
+      tieTotal: 0,
+      running: true,
+      dryRun: true,
+    })
+  );
+
+  let snap = engine.getSnapshot();
+  assert.equal(snap.dailyPlayersOnlyPnL, -700);
+  assert.equal(snap.dailyLossLimitHit, true);
+  assert.equal(snap.botEnabled, false);
+  assert.equal(snap.botStatusKind, 'halted');
+
+  // Subsequent running=true feed state must NOT re-enable the halted bot
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      roundId: 'DL-2',
+      timer: 28,
+      balance: 10000,
+      dragonTotal: 100,
+      tigerTotal: 100,
+      tieTotal: 0,
+      running: true,
+      dryRun: true,
+    })
+  );
+  snap = engine.getSnapshot();
+  assert.equal(snap.dailyLossLimitHit, true);
+  assert.equal(snap.botEnabled, false);
+  assert.equal(snap.botStatusKind, 'halted');
+});
+
+test('Self-test settings: gap <= threshold does NOT place a bet', () => {
+  const s = createDefaultSelfTestSettings();
+  applySelfTestSettings(s, {strategy: 'lowest', threshold: 200});
+
+  const skipped = evaluateSelfTestRoundHedge(
+    {Dragon: 500, Tiger: 350, Tie: 0}, // gap = 150 <= 200
+    6,
+    0,
+    0,
+    s
+  );
+  assert.equal(skipped, null);
+
+  const exactThreshold = evaluateSelfTestRoundHedge(
+    {Dragon: 500, Tiger: 300, Tie: 0}, // gap = 200 <= 200
+    6,
+    0,
+    0,
+    s
+  );
+  assert.equal(exactThreshold, null);
+
+  const placed = evaluateSelfTestRoundHedge(
+    {Dragon: 500, Tiger: 250, Tie: 0}, // gap = 250 > 200
+    6,
+    0,
+    0,
+    s
+  );
+  assert.deepEqual(placed, {side: 'Tiger', amount: 250});
+});
+
+test('Self-test settings: before lastNSeconds (timer > lastNSeconds) does NOT place a bet', () => {
+  const s = createDefaultSelfTestSettings();
+  applySelfTestSettings(s, {lastNSeconds: 8, threshold: 50});
+
+  assert.equal(
+    evaluateSelfTestRoundHedge({Dragon: 900, Tiger: 200, Tie: 0}, 15, 0, 0, s),
+    null
+  );
+  assert.equal(
+    evaluateSelfTestRoundHedge({Dragon: 900, Tiger: 200, Tie: 0}, 9, 0, 0, s),
+    null
+  );
+  assert.deepEqual(
+    evaluateSelfTestRoundHedge({Dragon: 900, Tiger: 200, Tie: 0}, 8, 0, 0, s),
+    {side: 'Tiger', amount: 700}
+  );
+});
+
+test('Self-test settings: betStep rounding and maxBetPerRound cap work together', () => {
+  const s = createDefaultSelfTestSettings();
+  applySelfTestSettings(s, {
+    strategy: 'lowest',
+    threshold: 0,
+    betStep: 50,
+    maxBetPerRound: 400,
+    lastNSeconds: 10,
+  });
+
+  // Gap = 275 -> rounded down to multiple of 50 => 250
+  const stepped = evaluateSelfTestRoundHedge(
+    {Dragon: 475, Tiger: 200, Tie: 0},
+    5,
+    0,
+    0,
+    s
+  );
+  assert.deepEqual(stepped, {side: 'Tiger', amount: 250});
+
+  // Gap = 990 -> capped at maxBetPerRound 400, multiple of 50 => 400
+  const capped = evaluateSelfTestRoundHedge(
+    {Dragon: 1190, Tiger: 200, Tie: 0},
+    5,
+    0,
+    0,
+    s
+  );
+  assert.deepEqual(capped, {side: 'Tiger', amount: 400});
+
+  // Gap = 40 < betStep (50) -> null
+  assert.equal(
+    evaluateSelfTestRoundHedge({Dragon: 240, Tiger: 200, Tie: 0}, 5, 0, 0, s),
+    null
+  );
+});
+
+test('Self-test settings: maxBetsPerRound = 1 places at most 1 bet per round', () => {
+  const s = createDefaultSelfTestSettings();
+  applySelfTestSettings(s, {maxBetsPerRound: 1, lastNSeconds: 8});
+
+  const first = evaluateSelfTestRoundHedge(
+    {Dragon: 600, Tiger: 200, Tie: 0},
+    7,
+    0,
+    0,
+    s
+  );
+  assert.deepEqual(first, {side: 'Tiger', amount: 400});
+
+  const second = evaluateSelfTestRoundHedge(
+    {Dragon: 900, Tiger: 600, Tie: 0},
+    4,
+    1,
+    400,
+    s
+  );
+  assert.equal(second, null);
+});
+
+test('Live bet dedupe & pending-bet reconciliation: duplicate roundId+side+amount+time is ignored and state never double-counts', () => {
+  const engine = new DragonTigerEngine();
+  engine.setMode('LIVE');
+
+  // Initial state: D=600, T=200
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      roundId: 'DEDUPE-1',
+      timer: 8,
+      balance: 10000,
+      dragonTotal: 600,
+      tigerTotal: 200,
+      tieTotal: 0,
+      running: true,
+      dryRun: true,
+    })
+  );
+
+  // First bet message arrives BEFORE state reflects it -> provisionally adds 200 to Tiger (total=400)
+  const betPayload = {
+    type: 'bet',
+    roundId: 'DEDUPE-1',
+    side: 'Tiger',
+    amount: 200,
+    time: '08:30:01',
+    reason: 'self-test hedge',
+    verification: 'dry-run',
+  };
+  engine.importManualData(JSON.stringify(betPayload));
+
+  let snap = engine.getSnapshot();
+  assert.equal(snap.auditLog.length, 1);
+  assert.equal(snap.botBetThisRound, 200);
+  assert.equal(snap.botBetsCountThisRound, 1);
+  assert.equal(snap.totalStakes.Tiger, 400);
+
+  // Exact duplicate bet message (same roundId + side + amount + time) must be ignored
+  engine.importManualData(JSON.stringify(betPayload));
+  snap = engine.getSnapshot();
+  assert.equal(snap.auditLog.length, 1);
+  assert.equal(snap.botBetThisRound, 200);
+  assert.equal(snap.botBetsCountThisRound, 1);
+  assert.equal(snap.totalStakes.Tiger, 400);
+
+  // Intermediate state that has NOT yet reflected the bet keeps provisional 400
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      roundId: 'DEDUPE-1',
+      timer: 7,
+      balance: 10000,
+      dragonTotal: 600,
+      tigerTotal: 200,
+      tieTotal: 0,
+      running: true,
+      dryRun: true,
+    })
+  );
+  snap = engine.getSnapshot();
+  assert.equal(snap.totalStakes.Tiger, 400);
+
+  // Subsequent state that DOES reflect the bet (tigerTotal = 400) resolves pending bet without double-counting to 600
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      roundId: 'DEDUPE-1',
+      timer: 6,
+      balance: 10000,
+      dragonTotal: 600,
+      tigerTotal: 400,
+      tieTotal: 0,
+      running: true,
+      dryRun: true,
+    })
+  );
+  snap = engine.getSnapshot();
+  assert.equal(snap.totalStakes.Tiger, 400);
+  assert.equal(snap.botBetThisRound, 200);
+
+  // A second distinct bet with identical amount but DIFFERENT time is accepted and not double-counted
+  engine.importManualData(
+    JSON.stringify({
+      type: 'bet',
+      roundId: 'DEDUPE-1',
+      side: 'Tiger',
+      amount: 200,
+      time: '08:30:05',
+      reason: 'self-test hedge',
+      verification: 'dry-run',
+    })
+  );
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      roundId: 'DEDUPE-1',
+      timer: 5,
+      balance: 10000,
+      dragonTotal: 600,
+      tigerTotal: 600,
+      tieTotal: 0,
+      running: true,
+      dryRun: true,
+    })
+  );
+  snap = engine.getSnapshot();
+  assert.equal(snap.auditLog.length, 2);
+  assert.equal(snap.botBetThisRound, 400);
+  assert.equal(snap.botBetsCountThisRound, 2);
+  assert.equal(snap.totalStakes.Tiger, 600);
+});
+
+const userscriptPath = new URL('../../public/hbb-mobile.user.js', import.meta.url);
+const userscriptMod: {exports: Record<string, unknown>} = {exports: {}};
+new Function('module', 'exports', readFileSync(userscriptPath, 'utf8'))(
+  userscriptMod,
+  userscriptMod.exports
+);
+const userscriptCore = userscriptMod.exports as {
+  parseCard: (el: unknown) => {rank: number; suit?: string} | null;
+  parsePayout: (text: unknown) => number | null;
+  SIDE_BET_MARKET_KEYS: string[];
+  createSideBetSelectorConfig: () => Array<{
+    key: string;
+    group: string;
+    label: string;
+    selector: string;
+    payoutSelector: string;
+    verified: boolean;
+  }>;
+  isMarketElementAvailable: (
+    el: unknown,
+    win?: unknown
+  ) => {available: boolean; status: string; diagnostic: string};
+  readSideBets: (
+    selectorConfig: unknown,
+    doc: unknown,
+    win?: unknown
+  ) => {
+    totals: {
+      dragon: {
+        even: number | null;
+        odd: number | null;
+        red: number | null;
+        black: number | null;
+        ranks: Record<string, number | null>;
+      };
+      tiger: {
+        even: number | null;
+        odd: number | null;
+        red: number | null;
+        black: number | null;
+        ranks: Record<string, number | null>;
+      };
+      pair: number | null;
+    };
+    availability: Record<
+      string,
+      {available: boolean; status: string; diagnostic: string; payout: number | null}
+    >;
+    payouts: Record<string, number | null>;
+    availableCount: number;
+    totalCount: number;
+    diagnostics: string[];
+  };
+};
+
+test('hbb-mobile.user.js parseCard parses text, attributes, filenames, classes, and rejects invalid inputs', () => {
+  const {parseCard} = userscriptCore;
+
+  // Text content
+  assert.deepEqual(parseCard({textContent: 'K♠'}), {rank: 13, suit: '♠'});
+  assert.deepEqual(parseCard({textContent: '10 of hearts'}), {rank: 10, suit: '♥'});
+  assert.deepEqual(parseCard({textContent: 'J'}), {rank: 11}); // suit omitted when absent
+
+  // aria-label & child img alt
+  assert.deepEqual(
+    parseCard({
+      textContent: '',
+      getAttribute: (name: string) => (name === 'aria-label' ? 'Queen of Spades' : null),
+    }),
+    {rank: 12, suit: '♠'}
+  );
+  assert.deepEqual(
+    parseCard({
+      textContent: '',
+      children: [{tagName: 'IMG', alt: 'Ace of Clubs', src: 'assets/card_back.png'}],
+    }),
+    {rank: 1, suit: '♣'}
+  );
+
+  // img src & background-image filenames
+  assert.deepEqual(
+    parseCard({
+      textContent: '',
+      children: [{tagName: 'IMG', src: 'assets/K_spades.png'}],
+    }),
+    {rank: 13, suit: '♠'}
+  );
+  assert.deepEqual(
+    parseCard({
+      textContent: '',
+      src: '10H.svg',
+    }),
+    {rank: 10, suit: '♥'}
+  );
+  assert.deepEqual(
+    parseCard({
+      textContent: '',
+      style: {backgroundImage: 'url("/cards/queen_of_hearts.png")'},
+    }),
+    {rank: 12, suit: '♥'}
+  );
+
+  // class names
+  assert.deepEqual(
+    parseCard({
+      textContent: '',
+      className: 'rank-7 suit-diamonds',
+    }),
+    {rank: 7, suit: '♦'}
+  );
+  assert.deepEqual(
+    parseCard({
+      textContent: '',
+      className: 'card-K',
+    }),
+    {rank: 13}
+  );
+
+  // Invalid inputs must return null (never guess)
+  assert.equal(parseCard(null), null);
+  assert.equal(parseCard({textContent: '?'}), null);
+  assert.equal(parseCard({textContent: 'Joker'}), null);
+  assert.equal(parseCard({textContent: '1'}), null);
+  assert.equal(parseCard({textContent: '', className: 'p-2 gap-4'}), null);
+  assert.equal(parseCard({textContent: '10s'}), null);
+});
+
+test('Side Bet selector config covers all 35 markets unverified by default and readSideBets handles missing/hidden/locked/dynamic DOM updates', () => {
+  const {createSideBetSelectorConfig, readSideBets, SIDE_BET_MARKET_KEYS} = userscriptCore;
+  assert.equal(SIDE_BET_MARKET_KEYS.length, 35);
+
+  const defaults = createSideBetSelectorConfig();
+  assert.equal(defaults.length, 35);
+  assert.equal(defaults.every((d) => d.selector === '' && d.verified === false), true);
+
+  // Scenario 7: Missing selectors must stay null (never 0)
+  const emptyRead = readSideBets(defaults, {querySelector: () => null});
+  assert.equal(emptyRead.availableCount, 0);
+  assert.equal(emptyRead.totalCount, 35);
+  assert.equal(emptyRead.totals.dragon.even, null);
+  assert.equal(emptyRead.totals.tiger.red, null);
+  assert.equal(emptyRead.totals.pair, null);
+  assert.equal(emptyRead.totals.dragon.ranks.A, null);
+  assert.equal(emptyRead.availability['dragon.even'].status, 'missing_selector');
+  assert.equal(emptyRead.availability['dragon.even'].available, false);
+
+  // Scenario 6: Dynamic DOM updates & rejection of hidden/locked/disabled elements
+  const domState: Record<string, unknown> = {
+    '.d-even': {textContent: '1.2k'},
+    '.d-odd': {textContent: '350', style: {display: 'none'}}, // hidden -> rejected
+    '.d-red': {textContent: '500', className: 'bet-spot locked'}, // locked -> rejected
+    '.t-black': {textContent: '840'},
+    '.pair-box': {textContent: '215'},
+    '.pair-pay': {textContent: '11:1'},
+    '.d-rank-a': {textContent: '125'},
+    '.t-rank-k': {textContent: '410'},
+    '.t-rank-q': {textContent: '90', disabled: true}, // disabled -> rejected
+  };
+  const mockDoc = {
+    querySelector: (sel: string) => domState[sel] ?? null,
+  };
+  const cfg = {
+    selectors: {
+      'dragon.even': '.d-even',
+      'dragon.odd': '.d-odd',
+      'dragon.red': '.d-red',
+      'tiger.black': '.t-black',
+      pair: '.pair-box',
+      'dragon.rank.A': '.d-rank-a',
+      'tiger.rank.K': '.t-rank-k',
+      'tiger.rank.Q': '.t-rank-q',
+      'tiger.rank.J': '.non-existent',
+    },
+    payoutSelectors: {
+      pair: '.pair-pay',
+    },
+  };
+
+  const firstRead = readSideBets(cfg, mockDoc);
+  assert.equal(firstRead.availableCount, 5);
+  assert.equal(firstRead.totals.dragon.even, 1200);
+  assert.equal(firstRead.totals.dragon.odd, null);
+  assert.equal(firstRead.availability['dragon.odd'].status, 'hidden');
+  assert.equal(firstRead.totals.dragon.red, null);
+  assert.equal(firstRead.availability['dragon.red'].status, 'locked');
+  assert.equal(firstRead.totals.tiger.black, 840);
+  assert.equal(firstRead.totals.pair, 215);
+  assert.equal(firstRead.payouts.pair, 12);
+  assert.equal(firstRead.totals.dragon.ranks.A, 125);
+  assert.equal(firstRead.totals.tiger.ranks.K, 410);
+  assert.equal(firstRead.totals.tiger.ranks.Q, null);
+  assert.equal(firstRead.availability['tiger.rank.Q'].status, 'locked');
+  assert.equal(firstRead.availability['tiger.rank.J'].status, 'not_found');
+
+  // Simulate dynamic DOM mutation replacing old totals
+  domState['.d-even'] = {textContent: '1,950'};
+  domState['.pair-box'] = {textContent: '300'};
+  const secondRead = readSideBets(cfg, mockDoc);
+  assert.equal(secondRead.totals.dragon.even, 1950);
+  assert.equal(secondRead.totals.pair, 300);
+});
+
+test('Side Bet engine integration: Dragon/Tiger/Pair/Rank A-K totals, main market preservation, rollover history, duplicate prevention, stale & reconnection', () => {
+  const engine = new DragonTigerEngine();
+  engine.setMode('LIVE');
+
+  const now = Date.now();
+  // Scenarios 1, 2, 3, 4, 11: Dragon/Tiger Side Bet totals, Pair, Rank A-K + Main Market Totals
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      timestamp: now,
+      roundId: 'SB-100',
+      timer: 15,
+      balance: 9500,
+      dragonTotal: 1500,
+      tigerTotal: 900,
+      tieTotal: 150,
+      running: true,
+      dryRun: true,
+      sideBetTotals: {
+        dragon: {
+          even: 300,
+          odd: 200,
+          red: 150,
+          black: 100,
+          ranks: {A: 50, K: 120},
+        },
+        tiger: {
+          even: 250,
+          odd: 175,
+          red: 125,
+          black: 90,
+          ranks: {'7': 80, Q: 45},
+        },
+        pair: 400,
+      },
+      marketAvailability: {
+        'dragon.even': {available: true, status: 'active', payout: 1.9},
+        'dragon.odd': {available: true, status: 'active', payout: 2.1},
+        'dragon.red': {available: true, status: 'active', payout: 1.9},
+        'dragon.black': {available: true, status: 'active', payout: 1.9},
+        'tiger.even': {available: true, status: 'active', payout: 1.9},
+        'tiger.odd': {available: true, status: 'active', payout: 2.1},
+        'tiger.red': {available: true, status: 'active', payout: 1.9},
+        'tiger.black': {available: true, status: 'active', payout: 1.9},
+        pair: {available: true, status: 'active', payout: 12},
+        'dragon.rank.A': {available: true, status: 'active'},
+        'dragon.rank.K': {available: true, status: 'active'},
+        'tiger.rank.7': {available: true, status: 'active'},
+        'tiger.rank.Q': {available: true, status: 'active'},
+      },
+    })
+  );
+
+  let snap = engine.getSnapshot();
+  // Main market preserved separately
+  assert.equal(snap.totalStakes.Dragon, 1500);
+  assert.equal(snap.totalStakes.Tiger, 900);
+  assert.equal(snap.totalStakes.Tie, 150);
+  assert.equal(snap.sideBetSummary.mainTotal, 2550);
+
+  // Dragon & Tiger Side Bet totals separate
+  assert.equal(snap.sideBetTotals.dragon.even, 300);
+  assert.equal(snap.sideBetTotals.dragon.odd, 200);
+  assert.equal(snap.sideBetTotals.dragon.red, 150);
+  assert.equal(snap.sideBetTotals.dragon.black, 100);
+  assert.equal(snap.sideBetTotals.dragon.ranks.A, 50);
+  assert.equal(snap.sideBetTotals.dragon.ranks.K, 120);
+  assert.equal(snap.sideBetTotals.dragon.ranks['2'], null); // missing stays null
+  assert.equal(snap.sideBetSummary.dragonRanksTotal, 170);
+  assert.equal(snap.sideBetSummary.dragonSideTotal, 920); // 300+200+150+100+50+120
+
+  assert.equal(snap.sideBetTotals.tiger.even, 250);
+  assert.equal(snap.sideBetTotals.tiger.odd, 175);
+  assert.equal(snap.sideBetTotals.tiger.red, 125);
+  assert.equal(snap.sideBetTotals.tiger.black, 90);
+  assert.equal(snap.sideBetTotals.tiger.ranks['7'], 80);
+  assert.equal(snap.sideBetTotals.tiger.ranks.Q, 45);
+  assert.equal(snap.sideBetSummary.tigerRanksTotal, 125);
+  assert.equal(snap.sideBetSummary.tigerSideTotal, 765);
+
+  assert.equal(snap.sideBetTotals.pair, 400);
+  assert.equal(snap.sideBetSummary.pairTotal, 400);
+  assert.equal(snap.sideBetSummary.sideBetTotal, 2085); // 920 + 765 + 400
+  assert.equal(snap.sideBetSummary.availableMarketCount, 13);
+  assert.equal(snap.sideBetPayouts.pair, 12);
+
+  // Scenario 8: Duplicate message prevention (same roundId + timestamp + totals)
+  const msgCountBeforeDup = snap.live.messageCount;
+  const dupRes = engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      timestamp: now,
+      roundId: 'SB-100',
+      timer: 15,
+      balance: 9500,
+      dragonTotal: 1500,
+      tigerTotal: 900,
+      tieTotal: 150,
+      sideBetTotals: {
+        dragon: {
+          even: 300,
+          odd: 200,
+          red: 150,
+          black: 100,
+          ranks: {A: 50, K: 120},
+        },
+        tiger: {
+          even: 250,
+          odd: 175,
+          red: 125,
+          black: 90,
+          ranks: {'7': 80, Q: 45},
+        },
+        pair: 400,
+      },
+    })
+  );
+  assert.equal(dupRes.ok, true);
+  assert.equal(engine.getSnapshot().live.messageCount, msgCountBeforeDup);
+
+  // Scenario 5: Round change detection archives previous round and clears stale totals
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      timestamp: now + 1500,
+      roundId: 'SB-101',
+      timer: 30,
+      balance: 9500,
+      dragonTotal: 200,
+      tigerTotal: 100,
+      tieTotal: 0,
+    })
+  );
+  snap = engine.getSnapshot();
+  assert.equal(snap.roundId, 'SB-101');
+  assert.equal(snap.sideBetHistory.length, 1);
+  assert.equal(snap.sideBetHistory[0].roundId, 'SB-100');
+  assert.equal(snap.sideBetHistory[0].mainTotal, 2550);
+  assert.equal(snap.sideBetHistory[0].sideBetTotal, 2085);
+  assert.equal(snap.sideBetTotals.dragon.even, null);
+  assert.equal(snap.sideBetTotals.pair, null);
+  assert.equal(snap.sideBetSummary.sideBetTotal, null);
+
+  // Scenario 9 & 10: Stale data detection (>3s) & Dashboard reconnection
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      timestamp: now - 5000, // 5s old
+      roundId: 'SB-101',
+      timer: 25,
+      balance: 9500,
+      dragonTotal: 300,
+      tigerTotal: 200,
+      tieTotal: 0,
+      sideBetTotals: {pair: 90},
+      marketAvailability: {pair: {available: true, status: 'active'}},
+    })
+  );
+  snap = engine.getSnapshot();
+  assert.equal(snap.sideBetSummary.stale, true);
+  assert.equal((snap.sideBetSummary.freshnessMs ?? 0) > 3000, true);
+
+  // Reconnection with fresh timestamp clears stale flag and updates totals
+  engine.importManualData(
+    JSON.stringify({
+      type: 'state',
+      timestamp: Date.now(),
+      roundId: 'SB-101',
+      timer: 22,
+      balance: 9500,
+      dragonTotal: 450,
+      tigerTotal: 300,
+      tieTotal: 25,
+      sideBetTotals: {pair: 140},
+      marketAvailability: {pair: {available: true, status: 'active'}},
+    })
+  );
+  snap = engine.getSnapshot();
+  assert.equal(snap.sideBetSummary.stale, false);
+  assert.equal(snap.sideBetTotals.pair, 140);
+  assert.equal(snap.live.connected, true);
+  assert.equal(snap.live.stale, false);
+
+  // Exact origin security check: reject wildcard '*' and mismatched origins
+  assert.equal(engine.setLiveOrigin('*'), false);
+  assert.equal(engine.setLiveOrigin('https://authorized.example'), true);
+});
+
+import {evaluateSetupHealth} from '../ui/SetupHealthCard.ts';
+
+test('Auto-handshake pushes settings once after origin lock + first valid HBB message and ingests autosetup-report', () => {
+  const engine = new DragonTigerEngine();
+  const posted: Array<{msg: unknown; origin: string}> = [];
+  const fakeSource = {
+    postMessage: (msg: unknown, origin: string) => {
+      posted.push({msg, origin});
+    },
+  } as unknown as MessageEventSource;
+
+  // Before origin lock -> ignored
+  assert.equal(
+    engine.handleBridgeMessage({
+      origin: 'https://game.example.com',
+      source: fakeSource,
+      data: {source: 'HBB', type: 'state', timer: 12, balance: 5000, dragonTotal: 100, tigerTotal: 200},
+    }),
+    false
+  );
+  assert.equal(posted.length, 0);
+
+  assert.equal(engine.setLiveOrigin('https://game.example.com/table/1'), true);
+
+  // Mismatched origin -> rejected, no handshake
+  assert.equal(
+    engine.handleBridgeMessage({
+      origin: 'https://evil.example.com',
+      source: fakeSource,
+      data: {source: 'HBB', type: 'state', timer: 12, balance: 5000, dragonTotal: 100, tigerTotal: 200},
+    }),
+    false
+  );
+  assert.equal(posted.length, 0);
+
+  // First valid autosetup-report from locked origin -> ingested & auto-handshake sends settings ONCE
+  assert.equal(
+    engine.handleBridgeMessage({
+      origin: 'https://game.example.com',
+      source: fakeSource,
+      data: {
+        source: 'HBB',
+        type: 'autosetup-report',
+        timestamp: Date.now(),
+        found: ['timer', 'balance', 'dragon', 'tiger', 'tie'],
+        missing: ['tieBtn'],
+        'read-ok': true,
+        sideDetectedCount: 14,
+        sideTotalCount: 35,
+        sideMissing: ['pair'],
+        mainFound: {
+          timer: true,
+          balance: true,
+          dragon: true,
+          tiger: true,
+          tie: true,
+          dragonBtn: true,
+          tigerBtn: true,
+          tieBtn: false,
+        },
+      },
+    }),
+    true
+  );
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].origin, 'https://game.example.com');
+  assert.equal((posted[0].msg as {source: string; type: string}).source, 'HBB-DASH');
+  assert.equal((posted[0].msg as {source: string; type: string}).type, 'settings');
+
+  // Second valid message does NOT re-push settings
+  assert.equal(
+    engine.handleBridgeMessage({
+      origin: 'https://game.example.com',
+      source: fakeSource,
+      data: {
+        source: 'HBB',
+        type: 'state',
+        timestamp: Date.now(),
+        timer: 10,
+        balance: 9000,
+        dragonTotal: 400,
+        tigerTotal: 250,
+        tieTotal: 50,
+        dryRun: true,
+      },
+    }),
+    true
+  );
+  assert.equal(posted.length, 1);
+
+  const snap = engine.getSnapshot();
+  assert.equal(snap.live.settingsSynced, true);
+  assert.equal(snap.live.autoSetupReport?.sideDetectedCount, 14);
+  assert.equal(snap.live.autoSetupReport?.readOk, true);
+  assert.deepEqual(snap.live.autoSetupReport?.missing, ['tieBtn']);
+
+  const health = evaluateSetupHealth(snap, true);
+  assert.equal(health.length, 7);
+  assert.equal(health.find((r) => r.key === 'origin')?.level, 'ok');
+  assert.equal(health.find((r) => r.key === 'connected')?.level, 'ok');
+  assert.equal(health.find((r) => r.key === 'timer')?.level, 'ok');
+  assert.equal(health.find((r) => r.key === 'balance')?.level, 'ok');
+  assert.equal(health.find((r) => r.key === 'totals')?.level, 'ok');
+  assert.equal(health.find((r) => r.key === 'sideBets')?.badgeText, '14/35');
+  assert.equal(health.find((r) => r.key === 'dryRun')?.level, 'ok');
+  assert.ok(health.every((r) => r.hint.length > 0));
+});
+
+

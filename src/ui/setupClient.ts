@@ -1,0 +1,391 @@
+import {io, type Socket} from 'socket.io-client';
+import type {
+  BetLimitPreset,
+  DiscoveryEndpoints,
+  DiscoveryFieldMapping,
+  LiveStatusStripState,
+  SetupBootstrapState,
+  SetupStrategyRiskSettings,
+  SetupUserRole,
+} from '../setup/types.ts';
+
+export class SetupApiError extends Error {
+  readonly status: number;
+  readonly requiresTotp?: boolean;
+  readonly blockingStep?: number | null;
+  readonly state?: SetupBootstrapState;
+
+  constructor(
+    message: string,
+    status: number,
+    extra?: {
+      requiresTotp?: boolean;
+      blockingStep?: number | null;
+      state?: SetupBootstrapState;
+    }
+  ) {
+    super(message);
+    this.status = status;
+    this.requiresTotp = extra?.requiresTotp;
+    this.blockingStep = extra?.blockingStep;
+    this.state = extra?.state;
+  }
+}
+
+export class SetupClient {
+  private csrfToken = '';
+  private socket: Socket | null = null;
+
+  setCsrfToken(token: string): void {
+    this.csrfToken = token || '';
+  }
+
+  private async request<T>(
+    url: string,
+    opts?: {method?: string; body?: unknown}
+  ): Promise<T> {
+    const method = opts?.method ?? 'GET';
+    const headers: Record<string, string> = {
+      'X-Requested-With': 'dt-setup-spa',
+    };
+    if (method !== 'GET' && method !== 'HEAD') {
+      headers['Content-Type'] = 'application/json';
+      if (this.csrfToken) {
+        headers['X-CSRF-Token'] = this.csrfToken;
+      }
+    }
+
+    const res = await fetch(`/api/setup${url}`, {
+      method,
+      credentials: 'include',
+      headers,
+      body: opts?.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    });
+
+    const text = await res.text();
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    } catch {
+      parsed = {};
+    }
+
+    if (!res.ok) {
+      throw new SetupApiError(
+        typeof parsed.error === 'string' ? parsed.error : `Request failed (HTTP ${res.status})`,
+        res.status,
+        {
+          requiresTotp: Boolean(parsed.requiresTotp),
+          blockingStep:
+            typeof parsed.blockingStep === 'number' ? parsed.blockingStep : null,
+          state: parsed.state as SetupBootstrapState | undefined,
+        }
+      );
+    }
+
+    if (typeof parsed.csrfToken === 'string') {
+      this.csrfToken = parsed.csrfToken;
+    } else if (
+      parsed.state &&
+      typeof (parsed.state as SetupBootstrapState).csrfToken === 'string'
+    ) {
+      this.csrfToken = (parsed.state as SetupBootstrapState).csrfToken;
+    }
+
+    return parsed as unknown as T;
+  }
+
+  bootstrap(): Promise<SetupBootstrapState> {
+    return this.request<SetupBootstrapState>('/bootstrap');
+  }
+
+  createMasterAdmin(
+    username: string,
+    password: string,
+    opts?: {siteUrl?: string; liveAutoBet?: boolean}
+  ): Promise<SetupBootstrapState> {
+    return this.request<SetupBootstrapState>('/auth/bootstrap-admin', {
+      method: 'POST',
+      body: {
+        username,
+        password,
+        siteUrl: opts?.siteUrl || undefined,
+        liveAutoBet: opts?.liveAutoBet,
+      },
+    });
+  }
+
+  login(
+    username: string,
+    password: string,
+    totpCode?: string,
+    opts?: {siteUrl?: string; liveAutoBet?: boolean}
+  ): Promise<SetupBootstrapState> {
+    return this.request<SetupBootstrapState>('/auth/login', {
+      method: 'POST',
+      body: {
+        username,
+        password,
+        totpCode,
+        siteUrl: opts?.siteUrl || undefined,
+        liveAutoBet: opts?.liveAutoBet,
+      },
+    });
+  }
+
+  quickStart(input: {
+    siteUrl?: string;
+    betLimitPreset?: BetLimitPreset;
+    liveAutoBet?: boolean;
+  }): Promise<SetupBootstrapState> {
+    return this.request<SetupBootstrapState>('/bot/quick-start', {
+      method: 'POST',
+      body: input,
+    });
+  }
+
+  logout(): Promise<SetupBootstrapState> {
+    return this.request<SetupBootstrapState>('/auth/logout', {method: 'POST'});
+  }
+
+  changePassword(
+    currentPassword: string,
+    newPassword: string
+  ): Promise<{ok: true; state: SetupBootstrapState}> {
+    return this.request('/auth/password', {
+      method: 'POST',
+      body: {currentPassword, newPassword},
+    });
+  }
+
+  begin2FA(): Promise<{ok: true; secret: string; otpauthUri: string}> {
+    return this.request('/auth/2fa/begin', {method: 'POST'});
+  }
+
+  confirm2FA(code: string): Promise<SetupBootstrapState> {
+    return this.request('/auth/2fa/confirm', {method: 'POST', body: {code}});
+  }
+
+  disable2FA(password: string): Promise<SetupBootstrapState> {
+    return this.request('/auth/2fa/disable', {method: 'POST', body: {password}});
+  }
+
+  createUser(
+    username: string,
+    password: string,
+    role: SetupUserRole
+  ): Promise<SetupBootstrapState> {
+    return this.request('/users', {
+      method: 'POST',
+      body: {username, password, role},
+    });
+  }
+
+  toggleUser(id: number, disabled: boolean): Promise<SetupBootstrapState> {
+    return this.request(`/users/${id}/toggle`, {
+      method: 'POST',
+      body: {disabled},
+    });
+  }
+
+  createHouseAccount(input: {
+    label: string;
+    houseUsername: string;
+    role: SetupUserRole;
+    currency: string;
+    balance: number;
+    notes: string;
+  }): Promise<SetupBootstrapState> {
+    return this.request('/house-accounts', {method: 'POST', body: input});
+  }
+
+  toggleHouseAccount(id: number, active: boolean): Promise<SetupBootstrapState> {
+    return this.request(`/house-accounts/${id}/toggle`, {
+      method: 'POST',
+      body: {active},
+    });
+  }
+
+  saveConnection(input: {
+    siteUrl: string;
+    houseUsername?: string;
+    housePassword?: string;
+    adminLoginUrl?: string;
+    adminUsername?: string;
+    adminPassword?: string;
+    apiKey?: string;
+    connectNow?: boolean;
+  }): Promise<SetupBootstrapState> {
+    return this.request('/connection', {method: 'POST', body: input});
+  }
+
+  testConnection(): Promise<SetupBootstrapState> {
+    return this.request('/connection/test', {method: 'POST'});
+  }
+
+  disconnectSite(): Promise<SetupBootstrapState> {
+    return this.request('/connection/disconnect', {method: 'POST'});
+  }
+
+  autoDetectApi(siteUrl?: string): Promise<SetupBootstrapState> {
+    return this.request('/discovery/auto', {
+      method: 'POST',
+      body: siteUrl ? {siteUrl} : {},
+    });
+  }
+
+  verifyDiscovery(): Promise<SetupBootstrapState> {
+    return this.request('/discovery/verify', {method: 'POST'});
+  }
+
+  saveDiscoveryMapping(input: {
+    endpoints: Partial<DiscoveryEndpoints>;
+    fieldMapping: Partial<DiscoveryFieldMapping>;
+    verifyAfterSave?: boolean;
+  }): Promise<SetupBootstrapState> {
+    return this.request('/discovery/mapping', {method: 'POST', body: input});
+  }
+
+  captureNetworkRequest(snippet: string): Promise<SetupBootstrapState> {
+    return this.request('/discovery/capture-network', {
+      method: 'POST',
+      body: {snippet},
+    });
+  }
+
+  setHouseOnlyTotalsUrl(url: string): Promise<SetupBootstrapState> {
+    return this.request('/discovery/house-totals', {method: 'POST', body: {url}});
+  }
+
+  savePreset(
+    betLimitPreset: BetLimitPreset,
+    betLimit?: number
+  ): Promise<SetupBootstrapState> {
+    return this.request('/settings/preset', {
+      method: 'POST',
+      body: {betLimitPreset, betLimit},
+    });
+  }
+
+  saveSettings(
+    settings: Partial<SetupStrategyRiskSettings>
+  ): Promise<SetupBootstrapState> {
+    return this.request('/settings', {method: 'POST', body: {settings}});
+  }
+
+  resetSettings(): Promise<SetupBootstrapState> {
+    return this.request('/settings/reset', {method: 'POST'});
+  }
+
+  runSelfTest(): Promise<SetupBootstrapState> {
+    return this.request('/selftest', {method: 'POST'});
+  }
+
+  sendTestEntry(input: {
+    side: 'Dragon' | 'Tiger' | 'Tie';
+    amount: number;
+    confirmed: boolean;
+  }): Promise<{
+    outcome: {ok: boolean; dryRun: boolean; cappedAmount: number; serverResponse: string};
+    state: SetupBootstrapState;
+  }> {
+    return this.request('/test-entry', {method: 'POST', body: input});
+  }
+
+  autoConnect(): Promise<SetupBootstrapState> {
+    return this.request('/bot/auto-connect', {method: 'POST'});
+  }
+
+  startBot(): Promise<SetupBootstrapState> {
+    return this.request('/bot/start', {method: 'POST'});
+  }
+
+  stopBot(): Promise<SetupBootstrapState> {
+    return this.request('/bot/stop', {method: 'POST'});
+  }
+
+  killBot(): Promise<SetupBootstrapState> {
+    return this.request('/bot/kill', {method: 'POST'});
+  }
+
+  setDryRun(dryRun: boolean): Promise<SetupBootstrapState> {
+    return this.request('/bot/dry-run', {method: 'POST', body: {dryRun}});
+  }
+
+  setManualOverride(manualOverride: boolean): Promise<SetupBootstrapState> {
+    return this.request('/bot/override', {
+      method: 'POST',
+      body: {manualOverride},
+    });
+  }
+
+  testStep(step: number): Promise<{tested: unknown; state: SetupBootstrapState}> {
+    return this.request(`/steps/${step}/test`, {method: 'POST'});
+  }
+
+  async downloadSettingsJson(): Promise<void> {
+    const res = await fetch('/api/setup/export/settings', {
+      credentials: 'include',
+      headers: {'X-Requested-With': 'dt-setup-spa'},
+    });
+    if (!res.ok) throw new SetupApiError('Failed to export settings.', res.status);
+    const blob = await res.blob();
+    triggerBlobDownload(blob, 'setup-settings.json');
+  }
+
+  async downloadAuditCsv(): Promise<void> {
+    const res = await fetch('/api/setup/export/audit.csv', {
+      credentials: 'include',
+      headers: {'X-Requested-With': 'dt-setup-spa'},
+    });
+    if (!res.ok) throw new SetupApiError('Failed to export audit CSV.', res.status);
+    const blob = await res.blob();
+    triggerBlobDownload(blob, 'setup-audit-log.csv');
+  }
+
+  importSettingsJson(payload: unknown): Promise<SetupBootstrapState> {
+    return this.request('/import/settings', {method: 'POST', body: {payload}});
+  }
+
+  createBackup(): Promise<SetupBootstrapState> {
+    return this.request('/backup', {method: 'POST'});
+  }
+
+  restoreBackup(id: string): Promise<SetupBootstrapState> {
+    return this.request(`/backup/${encodeURIComponent(id)}/restore`, {
+      method: 'POST',
+    });
+  }
+
+  connectLiveSocket(onLiveStrip: (strip: LiveStatusStripState) => void): void {
+    if (this.socket) return;
+    try {
+      this.socket = io({
+        path: '/socket.io/',
+        withCredentials: true,
+        transports: ['websocket', 'polling'],
+      });
+      this.socket.on('setup:live_strip', (strip: LiveStatusStripState) => {
+        onLiveStrip(strip);
+      });
+    } catch {
+      // Polling via bootstrap remains functional even if WS fails
+    }
+  }
+
+  disconnectSocket(): void {
+    this.socket?.disconnect();
+    this.socket = null;
+  }
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
