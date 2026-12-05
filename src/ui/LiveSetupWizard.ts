@@ -14,7 +14,15 @@ import {
 } from './AutoSetupCard.ts';
 import {openConfirmDialog} from './Dialog.ts';
 import {escapeHtml, fmtMoney} from './formatters.ts';
-import {buildPersonalizedScript} from './userscriptPreset.ts';
+import {
+  buildPersonalizedScript,
+} from './userscriptPreset.ts';
+import {
+  buildWizardApiUrl,
+  normalizeWizardApiBase,
+  probeServerHealth,
+  type HealthProbeAttempt,
+} from './healthProbe.ts';
 
 export const LIVE_WIZARD_STORAGE_KEY = 'hbb_live_wizard_v1';
 
@@ -62,11 +70,16 @@ export interface LiveWizardEvaluation {
   missingRequiredLabels: string[];
 }
 
+export {buildWizardApiUrl, normalizeWizardApiBase};
+
 export interface LiveSetupWizardOptions {
   engine: DragonTigerEngine;
   lockSiteOrigin: (origin: string) => boolean;
   onSetDryRunGuard: (enabled: boolean) => void;
+  apiBase?: string;
+  fetchFn?: typeof fetch;
   fetchDeploymentHealth?: () => Promise<unknown>;
+  fetchHealthz?: () => Promise<boolean>;
 }
 
 export interface LiveSetupWizardController {
@@ -420,6 +433,141 @@ export function evaluateLiveWizardState(input: {
   };
 }
 
+export interface LiveConnectionDiagItem {
+  id: 'server' | 'origin' | 'bridge' | 'stream';
+  label: string;
+  status: 'ok' | 'warn' | 'missing';
+  tag: string;
+  detail: string;
+  urlStatus?: string;
+  warning?: string;
+}
+
+export function buildLiveConnectionDiagnostics(input: {
+  snap: SimulationSnapshot;
+  serverEncryptionOk: boolean | null;
+  serverHealthOk?: boolean | null;
+  serverLatencyMs?: number | null;
+  serverHealthReason?: string;
+  serverEncryptionReason?: string;
+  serverHealthUrl?: string;
+  serverHealthHttpStatus?: number | null;
+  serverHealthAttempts?: HealthProbeAttempt[];
+  serverEncryptionWarning?: string;
+  nowMs?: number;
+}): LiveConnectionDiagItem[] {
+  const {
+    snap,
+    serverEncryptionOk,
+    serverHealthOk,
+    serverLatencyMs,
+    serverHealthReason,
+    serverEncryptionReason,
+    serverHealthUrl,
+    serverHealthHttpStatus,
+    serverHealthAttempts,
+    serverEncryptionWarning,
+  } = input;
+  const nowMs = input.nowMs ?? Date.now();
+  const ageSec =
+    snap.live.lastMessageAt !== null
+      ? snap.live.lastMessageAgeSec ?? Math.max(0, (nowMs - snap.live.lastMessageAt) / 1000)
+      : null;
+
+  const serverOk = serverHealthOk !== false && serverEncryptionOk === true;
+  const serverWarn = serverHealthOk !== false && serverEncryptionOk === null;
+  const serverLatTxt =
+    typeof serverLatencyMs === 'number' && Number.isFinite(serverLatencyMs)
+      ? ` (${serverLatencyMs} ms)`
+      : '';
+
+  let urlStatus = 'URL: /api/healthz · प्रतीक्षा';
+  if (serverHealthAttempts && serverHealthAttempts.length > 0) {
+    urlStatus =
+      serverHealthAttempts.length === 1
+        ? `URL: ${serverHealthAttempts[0].url} · HTTP ${serverHealthAttempts[0].httpStatus ?? 'ERR'}`
+        : `URL: ${serverHealthAttempts
+            .map((a) => `${a.url} (HTTP ${a.httpStatus ?? 'ERR'})`)
+            .join(' → ')}`;
+  } else if (serverHealthUrl) {
+    urlStatus =
+      typeof serverHealthHttpStatus === 'number'
+        ? `URL: ${serverHealthUrl} · HTTP ${serverHealthHttpStatus}`
+        : `URL: ${serverHealthUrl} · ${serverHealthOk === false ? 'नेटवर्क त्रुटि' : 'जाँचें…'}`;
+  }
+
+  const reasonParts = [
+    serverHealthReason?.trim() ||
+      (serverHealthOk === true && serverEncryptionReason?.trim()
+        ? `${serverHealthUrl || '/api/healthz'} OK${serverLatTxt}`
+        : ''),
+    serverEncryptionReason?.trim(),
+  ].filter(Boolean);
+  const serverFailDetail =
+    reasonParts.length > 0
+      ? reasonParts.join(' | ')
+      : 'सर्वर /api/healthz या encryption_key जाँच विफल है (server.ts व VITE_AGENT_API_BASE जांचें)।';
+
+  const serverItem: LiveConnectionDiagItem = {
+    id: 'server',
+    label: 'सर्वर व WebSocket',
+    status: serverOk ? 'ok' : serverWarn ? 'warn' : 'missing',
+    tag: serverOk ? 'OK' : serverWarn ? 'जाँचें' : 'त्रुटि',
+    urlStatus,
+    detail: serverOk
+      ? `सर्वर व Encryption Key सक्रिय${serverLatTxt}।`
+      : serverWarn
+        ? 'सर्वर हेल्थ जाँच की प्रतीक्षा है…'
+        : serverFailDetail,
+    warning: serverEncryptionWarning?.trim() || undefined,
+  };
+
+  const originItem: LiveConnectionDiagItem = {
+    id: 'origin',
+    label: 'साइट Origin लॉक',
+    status: snap.live.originValid ? 'ok' : 'missing',
+    tag: snap.live.originValid ? 'OK' : 'सेट नहीं',
+    detail: snap.live.originValid
+      ? `लॉक Origin: ${snap.live.origin}`
+      : 'चरण 1 में गेम साइट का https:// पता सेव करें।',
+  };
+
+  const pingTxt =
+    typeof snap.live.lastPingLatencyMs === 'number' && Number.isFinite(snap.live.lastPingLatencyMs)
+      ? ` · Ping ${snap.live.lastPingLatencyMs} ms`
+      : '';
+  const bridgeActive = snap.live.originValid && snap.live.lastMessageAt !== null && ageSec !== null && ageSec <= 10;
+  const bridgeStale = snap.live.originValid && snap.live.lastMessageAt !== null && ageSec !== null && ageSec > 10;
+  const bridgeItem: LiveConnectionDiagItem = {
+    id: 'bridge',
+    label: 'Userscript Bridge व Ping',
+    status: bridgeActive ? 'ok' : bridgeStale ? 'warn' : 'missing',
+    tag: bridgeActive ? 'CONNECTED' : bridgeStale ? 'STALE' : 'प्रतीक्षा',
+    detail: bridgeActive
+      ? `${snap.live.messageCount} संदेश · ${ageSec!.toFixed(1)}s पहले${pingTxt}`
+      : bridgeStale
+        ? `${ageSec!.toFixed(1)}s से कोई संदेश नहीं आया (${snap.live.messageCount} कुल)${pingTxt}`
+        : 'गेम साइट टैब में Userscript/HBB पैनल चालू होने की प्रतीक्षा।',
+  };
+
+  const hasCards = Boolean(snap.liveCards?.dragon || snap.liveCards?.tiger);
+  const zeroBalObserver = snap.botBalance <= 0;
+  const streamActive = snap.live.lastMessageAt !== null && (Boolean(snap.live.externalRoundId) || snap.live.messageCount > 0);
+  const streamItem: LiveConnectionDiagItem = {
+    id: 'stream',
+    label: 'लाइव डेटा व Card Reveal',
+    status: streamActive ? 'ok' : 'warn',
+    tag: streamActive ? (zeroBalObserver ? '0-PTS OK' : 'LIVE') : 'प्रतीक्षा',
+    detail: streamActive
+      ? `Round: ${snap.live.externalRoundId || snap.roundId} · कार्ड: ${
+          hasCards ? 'दिख रहे हैं' : 'इंतज़ार (0 pts पर भी दिखेंगे)'
+        }`
+      : 'पहले लाइव संदेश के बाद राउंड व 0-Points Card Reveal दिखेगा।',
+  };
+
+  return [serverItem, originItem, bridgeItem, streamItem];
+}
+
 async function copyTextSafe(text: string): Promise<boolean> {
   try {
     if (navigator.clipboard?.writeText) {
@@ -460,6 +608,14 @@ export function createLiveSetupWizard(
 
   let persisted = loadWizardState();
   let serverEncryptionOk: boolean | null = null;
+  let serverHealthOk: boolean | null = null;
+  let serverHealthReason = '';
+  let serverEncryptionReason = '';
+  let serverEncryptionWarning = '';
+  let serverHealthUrl = buildWizardApiUrl('/api/healthz', opts.apiBase);
+  let serverHealthHttpStatus: number | null = null;
+  let serverHealthAttempts: HealthProbeAttempt[] = [];
+  let serverLatencyMs: number | null = null;
   let lastSnap: SimulationSnapshot | null = null;
   let latestDryRunGuard = true;
   let cachedScript = '';
@@ -551,8 +707,13 @@ export function createLiveSetupWizard(
             <span class="badge badge-conn-idle" data-wiz="stepBadge3">⏳ बाकी</span>
           </summary>
           <div class="wiz-step-body">
-            <p class="wiz-summary" data-wiz="stepSummary3">अपनी साइट खोलकर लॉग इन करो, HBB पैनल दिखेगा।</p>
+            <div class="setup-inline-bar">
+              <p class="wiz-summary" data-wiz="stepSummary3">अपनी साइट खोलकर लॉग इन करो, HBB पैनल दिखेगा।</p>
+              <button type="button" class="btn btn-accent btn-xs" data-wiz="checkConnBtn">लाइव कनेक्शन जाँचें</button>
+            </div>
             <p class="wiz-next-action" data-wiz="stepNext3"></p>
+            <div class="wiz-diag-grid" data-wiz="connDiagBox"></div>
+            <div class="state-box hidden" data-wiz="connDiagMsg" role="status"></div>
           </div>
         </details>
 
@@ -642,6 +803,9 @@ export function createLiveSetupWizard(
   const bookmarkletInput = q<HTMLInputElement>('bookmarkletInput');
   const step2Msg = q('step2Msg');
 
+  const checkConnBtn = q<HTMLButtonElement>('checkConnBtn');
+  const connDiagBox = q('connDiagBox');
+  const connDiagMsg = q('connDiagMsg');
   const autoSetupChecklist = q('autoSetupChecklist');
   const dryRunProgress = q<HTMLProgressElement>('dryRunProgress');
   const refreshHealthBtn = q<HTMLButtonElement>('refreshHealthBtn');
@@ -749,6 +913,48 @@ export function createLiveSetupWizard(
       }
     }
 
+    const diagItems = buildLiveConnectionDiagnostics({
+      snap,
+      serverEncryptionOk,
+      serverHealthOk,
+      serverLatencyMs,
+      serverHealthReason,
+      serverEncryptionReason,
+      serverHealthUrl,
+      serverHealthHttpStatus,
+      serverHealthAttempts,
+      serverEncryptionWarning,
+    });
+    connDiagBox.innerHTML = diagItems
+      .map((item) => {
+        const cls =
+          item.status === 'ok'
+            ? 'wiz-item-ok'
+            : item.status === 'warn'
+              ? 'wiz-item-opt'
+              : 'wiz-item-missing';
+        return `
+          <div class="wiz-diag-card ${cls}" data-wiz-diag="${escapeHtml(item.id)}">
+            <div class="wiz-diag-head">
+              <span>${escapeHtml(item.label)}</span>
+              <strong>${escapeHtml(item.tag)}</strong>
+            </div>
+            ${
+              item.urlStatus
+                ? `<div class="wiz-diag-url" data-wiz-diag-url="${escapeHtml(item.id)}">${escapeHtml(item.urlStatus)}</div>`
+                : ''
+            }
+            <div class="wiz-diag-detail">${escapeHtml(item.detail)}</div>
+            ${
+              item.warning
+                ? `<div class="wiz-diag-warn" data-wiz-diag-warn="${escapeHtml(item.id)}" role="status">⚠️ ${escapeHtml(item.warning)}</div>`
+                : ''
+            }
+          </div>
+        `;
+      })
+      .join('');
+
     autoSetupChecklist.innerHTML = evalRes.autoSetupItems
       .map((item) => {
         const cls = item.found
@@ -795,22 +1001,122 @@ export function createLiveSetupWizard(
     }
   };
 
+  const probeHealthz = async () => {
+    const started = Date.now();
+    serverHealthUrl = buildWizardApiUrl('/api/healthz', opts.apiBase);
+    serverHealthHttpStatus = null;
+    serverHealthAttempts = [];
+
+    if (opts.fetchHealthz) {
+      try {
+        const ok = await opts.fetchHealthz();
+        serverHealthOk = ok;
+        serverHealthHttpStatus = ok ? 200 : 500;
+        serverHealthAttempts = [
+          {
+            url: serverHealthUrl,
+            httpStatus: serverHealthHttpStatus,
+            ok,
+            reason: ok ? '' : `${serverHealthUrl} जाँच विफल रही।`,
+          },
+        ];
+        serverHealthReason = ok ? '' : `${serverHealthUrl} जाँच विफल रही।`;
+      } catch (err) {
+        serverHealthOk = false;
+        serverHealthHttpStatus = null;
+        const msg = err instanceof Error ? err.message : 'Network error';
+        serverHealthAttempts = [
+          {
+            url: serverHealthUrl,
+            httpStatus: null,
+            ok: false,
+            reason: `${serverHealthUrl} error: ${msg}`,
+          },
+        ];
+        serverHealthReason = `${serverHealthUrl} error: ${msg}`;
+      }
+      serverLatencyMs = Math.max(1, Date.now() - started);
+      if (lastSnap) renderEvaluation(lastSnap, latestDryRunGuard);
+      return;
+    }
+
+    if (opts.fetchDeploymentHealth && !opts.fetchFn) {
+      return;
+    }
+
+    const result = await probeServerHealth({
+      apiBase: opts.apiBase,
+      fetchFn: opts.fetchFn,
+    });
+    serverHealthOk = result.ok;
+    serverHealthUrl = result.checkedUrl;
+    serverHealthHttpStatus = result.httpStatus;
+    serverHealthAttempts = result.attempts;
+    serverLatencyMs = result.latencyMs;
+    serverHealthReason = result.reason;
+    if (lastSnap) renderEvaluation(lastSnap, latestDryRunGuard);
+  };
+
   const refreshServerHealth = async () => {
+    await probeHealthz();
+    const healthEndpoint = buildWizardApiUrl('/api/setup/deployment-health', opts.apiBase);
+    const activeFetch = opts.fetchFn ?? fetch;
     try {
-      const payload = opts.fetchDeploymentHealth
-        ? await opts.fetchDeploymentHealth()
-        : await (async () => {
-            const res = await fetch('/api/setup/deployment-health');
-            return res.ok ? res.json() : null;
-          })();
-      const checks =
-        payload && typeof payload === 'object' && Array.isArray((payload as {checks?: unknown[]}).checks)
-          ? ((payload as {checks: Array<{id?: string; status?: string}>}).checks)
+      let payload: unknown = null;
+      if (opts.fetchDeploymentHealth) {
+        payload = await opts.fetchDeploymentHealth();
+      } else {
+        const res = await activeFetch(healthEndpoint, {cache: 'no-store'});
+        const rawText = await res.text();
+        if (!res.ok) {
+          serverEncryptionOk = false;
+          serverEncryptionWarning = '';
+          serverEncryptionReason = `deployment-health HTTP ${res.status} (${healthEndpoint})`;
+          if (lastSnap) renderEvaluation(lastSnap, latestDryRunGuard);
+          return;
+        }
+        try {
+          payload = JSON.parse(rawText);
+        } catch {
+          const isHtml = /^\s*</.test(rawText);
+          serverEncryptionOk = false;
+          serverEncryptionWarning = '';
+          serverEncryptionReason = isHtml
+            ? `deployment-health ने JSON की जगह HTML लौटाया (बैकएंड ${healthEndpoint} उपलब्ध नहीं है)`
+            : `deployment-health से अमान्य JSON मिला (${healthEndpoint})`;
+          if (lastSnap) renderEvaluation(lastSnap, latestDryRunGuard);
+          return;
+        }
+      }
+
+      const obj = payload && typeof payload === 'object' ? (payload as {checks?: unknown[]; items?: unknown[]}) : null;
+      const list = Array.isArray(obj?.items)
+        ? (obj!.items as Array<{id?: string; key?: string; status?: string; detail?: string; instruction?: string}>)
+        : Array.isArray(obj?.checks)
+          ? (obj!.checks as Array<{id?: string; key?: string; status?: string; detail?: string; instruction?: string}>)
           : [];
-      const keyCheck = checks.find((c) => c.id === 'encryption_key');
-      serverEncryptionOk = keyCheck?.status === 'ok';
-    } catch {
+      const keyCheck = list.find((c) => (c.key ?? c.id) === 'encryption_key');
+      if (!keyCheck) {
+        serverEncryptionOk = false;
+        serverEncryptionWarning = '';
+        serverEncryptionReason = 'deployment-health में encryption_key रिपोर्ट नहीं मिली।';
+      } else if (keyCheck.status === 'ok') {
+        serverEncryptionOk = true;
+        serverEncryptionReason = '';
+        serverEncryptionWarning = keyCheck.instruction?.trim() || '';
+      } else {
+        serverEncryptionOk = false;
+        serverEncryptionWarning = '';
+        serverEncryptionReason =
+          [keyCheck.detail, keyCheck.instruction].filter(Boolean).join(' — ') ||
+          `encryption_key स्थिति: ${keyCheck.status}`;
+      }
+    } catch (err) {
       serverEncryptionOk = false;
+      serverEncryptionWarning = '';
+      serverEncryptionReason = `deployment-health नेटवर्क त्रुटि: ${
+        err instanceof Error ? err.message : 'Server unreachable'
+      }`;
     }
     if (lastSnap) renderEvaluation(lastSnap, latestDryRunGuard);
   };
@@ -882,6 +1188,12 @@ export function createLiveSetupWizard(
       try {
         if (!cachedScript) cachedScript = await fetchScriptSource(valid);
         scriptArea.value = cachedScript;
+        const blob = new Blob([cachedScript], {type: 'text/javascript;charset=utf-8'});
+        const blobUrl = URL.createObjectURL(blob);
+        downloadLink.href = blobUrl;
+        downloadLink.setAttribute('download', 'hbb-my-site.user.js');
+        downloadLink.removeAttribute('target');
+        downloadLink.removeAttribute('rel');
         scriptDrawer.classList.remove('hidden');
       } catch (err) {
         showBox(
@@ -924,6 +1236,72 @@ export function createLiveSetupWizard(
 
   refreshHealthBtn.addEventListener('click', () => {
     void refreshServerHealth();
+  });
+
+  checkConnBtn.addEventListener('click', () => {
+    void (async () => {
+      if (checkConnBtn.disabled) return;
+      checkConnBtn.disabled = true;
+      showBox(connDiagMsg, 'सर्वर और लाइव Bridge की जाँच चल रही है…');
+
+      await refreshServerHealth();
+
+      const snapBefore = engine.getSnapshot();
+      const prevPongAt = snapBefore.live.lastPongAt ?? 0;
+      const pingRes = engine.pingLiveBridge();
+      if (pingRes.sent) {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      }
+
+      const snapAfter = engine.getSnapshot();
+      renderEvaluation(snapAfter, latestDryRunGuard);
+
+      const pongReceived =
+        pingRes.sent &&
+        snapAfter.live.lastPongAt !== null &&
+        snapAfter.live.lastPongAt !== undefined &&
+        snapAfter.live.lastPongAt > prevPongAt;
+
+      const serverHealthy = serverHealthOk !== false && serverEncryptionOk === true;
+      const failReasons = [serverHealthReason, serverEncryptionReason].filter(Boolean).join(' | ');
+
+      if (!serverHealthy) {
+        showBox(
+          connDiagMsg,
+          `सर्वर जाँच विफल: ${failReasons || 'सर्वर /api/healthz या encryption_key उपलब्ध नहीं है।'}`,
+          true
+        );
+      } else if (!snapAfter.live.originValid) {
+        showBox(
+          connDiagMsg,
+          `सर्वर ठीक (${serverLatencyMs ?? 1} ms), लेकिन चरण 1 में साइट Origin अभी सेट नहीं है।`,
+          true
+        );
+      } else if (pongReceived) {
+        showBox(
+          connDiagMsg,
+          `दोनों तरफ़ लाइव कनेक्शन OK! सर्वर ${serverLatencyMs ?? 1} ms · Userscript Ping ${snapAfter.live.lastPingLatencyMs ?? 0} ms।`
+        );
+      } else if (pingRes.sent) {
+        showBox(
+          connDiagMsg,
+          'Ping भेजा गया लेकिन गेम टैब से Pong नहीं मिला — कृपया गेम टैब को एक्टिव रखें या रीफ्रेश करें।',
+          true
+        );
+      } else if (snapAfter.live.connected) {
+        showBox(
+          connDiagMsg,
+          `सर्वर (${serverLatencyMs ?? 1} ms) व स्ट्रीम सक्रिय हैं (${snapAfter.live.messageCount} संदेश प्राप्त)।`
+        );
+      } else {
+        showBox(
+          connDiagMsg,
+          `सर्वर जाँच OK (${serverLatencyMs ?? 1} ms) — अब गेम साइट खोलकर HBB पैनल जोड़ें।`
+        );
+      }
+
+      checkConnBtn.disabled = false;
+    })();
   });
 
   liveLaunchBtn.addEventListener('click', () => {

@@ -377,6 +377,12 @@ export function createAutoSetupCard(
       const script = await fetchPersonalizedScript(validOrigin);
       current = script;
       copyBtn.disabled = false;
+      const blob = new Blob([script], {type: 'text/javascript;charset=utf-8'});
+      const blobUrl = URL.createObjectURL(blob);
+      downloadLink.href = blobUrl;
+      downloadLink.setAttribute('download', 'hbb-my-site.user.js');
+      downloadLink.removeAttribute('target');
+      downloadLink.removeAttribute('rel');
       if (!scriptDrawer.classList.contains('hidden')) {
         scriptPreview.value = current;
       }

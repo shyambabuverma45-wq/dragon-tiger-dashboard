@@ -49,7 +49,7 @@ export function createAlertBanner(
       } else if (hasBalanceError) {
         haltText.textContent = snap.liveWizard.balanceVerificationError;
       } else if (snap.lowBalanceHalted) {
-        haltText.textContent = `LOW BALANCE HALT — Bankroll (${fmtMoney(snap.botBalance)}) reached minBalance (${fmtMoney(snap.settings.safety.minBalance)}).`;
+        haltText.textContent = `LOW BALANCE HALT — Bankroll (${fmtMoney(snap.botBalance)}) reached minBalance (${fmtMoney(snap.settings.safety.minBalance)}). Live Card Reveal & Table Tracking remain ACTIVE in observer mode.`;
       } else if (snap.dailyLossLimitHit) {
         haltText.textContent = `DAILY LOSS LIMIT HIT — Combined daily loss (${fmtMoney(snap.dailyLossUsed)}) reached Max Daily Loss (${fmtMoney(snap.settings.safety.maxDailyLoss)}).`;
       }

@@ -140,8 +140,8 @@ export function evaluateSetupHealth(
       key: 'balance',
       label: 'Balance read',
       level: 'warn',
-      badgeText: `${snap.botBalance.toLocaleString()} (Low)`,
-      hint: `Balance is at or below minBalance (${snap.settings.safety.minBalance}).`,
+      badgeText: `${snap.botBalance.toLocaleString()} (0/Low Pts)`,
+      hint: `Balance is 0 or at/below minBalance (${snap.settings.safety.minBalance}). Bot betting paused; Live Card Reveal remains ACTIVE.`,
     };
   } else {
     balRow = {

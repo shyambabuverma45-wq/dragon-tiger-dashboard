@@ -177,6 +177,7 @@ export function createSetupRouter(opts: {
 
   // Public bootstrap & health endpoints (returns zero secrets / zero user lists when signed out)
   router.get('/bootstrap', (req: Request & {setupSession?: SessionRecord | null}, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const sess = req.setupSession ?? null;
     const state = controller.buildBootstrapState(
       sess?.user ?? null,
@@ -187,6 +188,7 @@ export function createSetupRouter(opts: {
   });
 
   router.get('/deployment-health', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       items: controller.getDeploymentHealth(getDeployCtx(req)),
     });

@@ -1,5 +1,5 @@
-import type {SimulationSnapshot} from '../types.ts';
-import {escapeHtml, fmtMoney} from './formatters.ts';
+import type {Side, SimulationSnapshot} from '../types.ts';
+import {escapeHtml, fmtMoney, getLiveBetSideComparison} from './formatters.ts';
 
 export interface StakeTableController {
   update: (snap: SimulationSnapshot) => void;
@@ -18,12 +18,33 @@ function renderBarSvg(playerVal: number, botVal: number, maxVal: number, color: 
   `;
 }
 
+function getSideRankBadge(
+  side: Side,
+  isLive: boolean,
+  cmp: ReturnType<typeof getLiveBetSideComparison>
+): string {
+  if (!isLive || !cmp.hasMainBets || (side !== 'Dragon' && side !== 'Tiger')) {
+    return '';
+  }
+  if (cmp.isEqual) {
+    return '<span class="bet-rank-tag bet-tag-equal">EQUAL</span>';
+  }
+  if (cmp.highestSide === side) {
+    return '<span class="bet-rank-tag bet-tag-highest">HIGHEST BET</span>';
+  }
+  if (cmp.lowestSide === side) {
+    return '<span class="bet-rank-tag bet-tag-lowest">LOWEST BET</span>';
+  }
+  return '';
+}
+
 export function createStakeTable(container: HTMLElement): StakeTableController {
   container.innerHTML = `
     <div class="panel-head">
       <h2>Live Dragon Tiger Table</h2>
       <span class="panel-sub">House P&amp;L = Total Stake &minus; Winner Return</span>
     </div>
+    <div class="bet-extremes-grid hidden" data-st="betExtremes" aria-live="polite"></div>
     <div class="stake-bars" data-st="bars"></div>
     <div class="gauge-box">
       <div class="gauge-head">
@@ -56,6 +77,7 @@ export function createStakeTable(container: HTMLElement): StakeTableController {
   const q = <T extends HTMLElement>(k: string): T =>
     container.querySelector(`[data-st="${k}"]`) as T;
 
+  const betExtremesEl = q('betExtremes');
   const barsEl = q('bars');
   const gapLabel = q('gapLabel');
   const threshLabel = q('threshLabel');
@@ -67,6 +89,67 @@ export function createStakeTable(container: HTMLElement): StakeTableController {
     update(snap: SimulationSnapshot) {
       const isLive = snap.mode === 'LIVE';
       rngNotice.classList.toggle('hidden', isLive);
+      const cmp = getLiveBetSideComparison(snap.totalStakes);
+
+      if (isLive) {
+        betExtremesEl.classList.remove('hidden');
+        if (!cmp.hasMainBets) {
+          betExtremesEl.innerHTML = `
+            <div class="bet-extreme-box" data-st-extreme="highest">
+              <span class="bet-extreme-label">Highest Bet Side (Live)</span>
+              <div class="bet-extreme-val">
+                <span class="text-muted">Waiting for bets…</span>
+                <span class="mono">$0</span>
+              </div>
+            </div>
+            <div class="bet-extreme-box" data-st-extreme="lowest">
+              <span class="bet-extreme-label">Lowest Bet Side (Live)</span>
+              <div class="bet-extreme-val">
+                <span class="text-muted">Waiting for bets…</span>
+                <span class="mono">$0</span>
+              </div>
+            </div>
+          `;
+        } else if (cmp.isEqual) {
+          betExtremesEl.innerHTML = `
+            <div class="bet-extreme-box is-equal" data-st-extreme="highest">
+              <span class="bet-extreme-label">Highest Bet Side (Live)</span>
+              <div class="bet-extreme-val">
+                <span>Equal (Dragon = Tiger)</span>
+                <span class="mono">${fmtMoney(cmp.highestAmount)}</span>
+              </div>
+            </div>
+            <div class="bet-extreme-box is-equal" data-st-extreme="lowest">
+              <span class="bet-extreme-label">Lowest Bet Side (Live)</span>
+              <div class="bet-extreme-val">
+                <span>Equal (Dragon = Tiger)</span>
+                <span class="mono">${fmtMoney(cmp.lowestAmount)}</span>
+              </div>
+            </div>
+          `;
+        } else {
+          const highSide = cmp.highestSide!;
+          const lowSide = cmp.lowestSide!;
+          betExtremesEl.innerHTML = `
+            <div class="bet-extreme-box is-highest" data-st-extreme="highest">
+              <span class="bet-extreme-label">Highest Bet Side (Live)</span>
+              <div class="bet-extreme-val">
+                <span class="side-tag tag-${highSide.toLowerCase()}">${escapeHtml(highSide.toUpperCase())}</span>
+                <span class="mono">${fmtMoney(cmp.highestAmount)}</span>
+              </div>
+            </div>
+            <div class="bet-extreme-box is-lowest" data-st-extreme="lowest">
+              <span class="bet-extreme-label">Lowest Bet Side (Live)</span>
+              <div class="bet-extreme-val">
+                <span class="side-tag tag-${lowSide.toLowerCase()}">${escapeHtml(lowSide.toUpperCase())}</span>
+                <span class="mono">${fmtMoney(cmp.lowestAmount)}</span>
+              </div>
+            </div>
+          `;
+        }
+      } else {
+        betExtremesEl.classList.add('hidden');
+      }
 
       if (snap.totalTableStake <= 0) {
         barsEl.innerHTML =
@@ -86,10 +169,11 @@ export function createStakeTable(container: HTMLElement): StakeTableController {
                 : row.side === 'Tiger'
                   ? '#818cf8'
                   : '#10b981';
+            const rankBadge = getSideRankBadge(row.side, isLive, cmp);
             return `
               <div class="stake-bar-row">
                 <div class="stake-bar-meta">
-                  <span class="strong">${escapeHtml(row.side)} (${row.payout}x)</span>
+                  <span class="strong">${escapeHtml(row.side)} (${row.payout}x)${rankBadge}</span>
                   <span class="mono">${fmtMoney(row.totalStake)} <span class="text-muted">(P ${fmtMoney(row.playerStake)} + Bot ${fmtMoney(row.botStake)})</span></span>
                 </div>
                 ${renderBarSvg(row.playerStake, row.botStake, maxStake, color)}
@@ -120,9 +204,10 @@ export function createStakeTable(container: HTMLElement): StakeTableController {
           const isWinner =
             !isLive && snap.phase === 'RESULT' && snap.lastResult?.winner === row.side;
           const pnlClass = row.housePnLIfWins >= 0 ? 'text-green' : 'text-red';
+          const rankBadge = getSideRankBadge(row.side, isLive, cmp);
           return `
             <tr class="${isWinner ? 'row-winner' : ''}">
-              <td><span class="side-tag tag-${row.side.toLowerCase()}">${escapeHtml(row.side)}</span></td>
+              <td><span class="side-tag tag-${row.side.toLowerCase()}">${escapeHtml(row.side)}</span>${rankBadge}</td>
               <td class="mono">${row.payout}x</td>
               <td class="mono">${fmtMoney(row.playerStake)}</td>
               <td class="mono ${row.botStake > 0 ? 'text-cyan' : 'text-muted'}">${fmtMoney(row.botStake)}</td>

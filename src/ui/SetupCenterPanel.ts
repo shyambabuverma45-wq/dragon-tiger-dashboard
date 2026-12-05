@@ -960,7 +960,13 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
                 <span class="setup-pill ${b.cls}">${esc(b.label)}</span>
               </div>
               <p class="setup-step-desc">${esc(item.detail)}</p>
-              ${item.instruction ? `<p class="setup-help-xs">${esc(item.instruction)}</p>` : ''}
+              ${
+                item.instruction
+                  ? item.status === 'ok'
+                    ? `<p class="setup-warn-box">${esc(item.instruction)}</p>`
+                    : `<p class="setup-help-xs">${esc(item.instruction)}</p>`
+                  : ''
+              }
             </div>
           `;
           })

@@ -685,6 +685,8 @@ export class DragonTigerEngine {
   private liveStarterCapActive = false;
   private liveStarterCapAmount = 0;
   private liveBalanceVerificationError = '';
+  private liveLastPongAt: number | null = null;
+  private liveLastPingLatencyMs: number | null = null;
 
   private settings: SimulationSettings = {
     payouts: {
@@ -1207,6 +1209,12 @@ export class DragonTigerEngine {
       this.applyExternalBet(data);
     } else if (data.type === 'autosetup-report') {
       this.liveAutoSetupReport = this.parseAutoSetupReport(data);
+    } else if (data.type === 'pong') {
+      const now = Date.now();
+      this.liveLastPongAt = now;
+      if (typeof data.pingTs === 'number' && Number.isFinite(data.pingTs)) {
+        this.liveLastPingLatencyMs = Math.max(0, Math.round(now - data.pingTs));
+      }
     }
 
     // Auto-handshake: once origin is locked and first valid message arrives, push current settings once.
@@ -1707,6 +1715,22 @@ export class DragonTigerEngine {
     return true;
   }
 
+  pingLiveBridge(): {sent: boolean; ts: number} {
+    const ts = Date.now();
+    if (!this.liveOrigin || !this.liveSource || typeof (this.liveSource as Window).postMessage !== 'function') {
+      return {sent: false, ts};
+    }
+    try {
+      (this.liveSource as Window).postMessage(
+        {source: 'HBB-DASH', type: 'ping', ts},
+        this.liveOrigin
+      );
+      return {sent: true, ts};
+    } catch {
+      return {sent: false, ts};
+    }
+  }
+
   sendLiveSettings(): boolean {
     if (!this.liveOrigin || !this.liveSource || typeof (this.liveSource as Window).postMessage !== 'function') {
       return false;
@@ -2169,6 +2193,8 @@ export class DragonTigerEngine {
     this.liveStarterCapActive = false;
     this.liveStarterCapAmount = 0;
     this.liveBalanceVerificationError = '';
+    this.liveLastPongAt = null;
+    this.liveLastPingLatencyMs = null;
     this.peakExposureThisRound = 0;
     this.dailyTablePnL = 0;
     this.dailyHouseAccountPnL = 0;
@@ -2320,6 +2346,8 @@ export class DragonTigerEngine {
       messageCount: this.liveMessageCount,
       settingsSynced: this.liveSettingsAutoPushed,
       autoSetupReport: this.liveAutoSetupReport,
+      lastPongAt: this.liveLastPongAt,
+      lastPingLatencyMs: this.liveLastPingLatencyMs,
     };
 
     const liveWizard: LiveWizardTelemetry = {

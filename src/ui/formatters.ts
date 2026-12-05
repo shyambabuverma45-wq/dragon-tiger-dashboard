@@ -1,4 +1,66 @@
-import type {BotAuditEntry, RoundResult, SimulationSnapshot} from '../types.ts';
+import type {BotAuditEntry, RoundResult, SideStakes, SimulationSnapshot} from '../types.ts';
+
+export interface LiveBetSideComparison {
+  dragonAmount: number;
+  tigerAmount: number;
+  tieAmount: number;
+  highestSide: 'Dragon' | 'Tiger' | null;
+  lowestSide: 'Dragon' | 'Tiger' | null;
+  highestAmount: number;
+  lowestAmount: number;
+  isEqual: boolean;
+  hasMainBets: boolean;
+  difference: number;
+}
+
+export function getLiveBetSideComparison(totalStakes: SideStakes): LiveBetSideComparison {
+  const dragonAmount = Number.isFinite(totalStakes.Dragon) ? Math.max(0, totalStakes.Dragon) : 0;
+  const tigerAmount = Number.isFinite(totalStakes.Tiger) ? Math.max(0, totalStakes.Tiger) : 0;
+  const tieAmount = Number.isFinite(totalStakes.Tie) ? Math.max(0, totalStakes.Tie) : 0;
+  const hasMainBets = dragonAmount > 0 || tigerAmount > 0;
+  const difference = Math.abs(dragonAmount - tigerAmount);
+
+  if (dragonAmount > tigerAmount) {
+    return {
+      dragonAmount,
+      tigerAmount,
+      tieAmount,
+      highestSide: 'Dragon',
+      lowestSide: 'Tiger',
+      highestAmount: dragonAmount,
+      lowestAmount: tigerAmount,
+      isEqual: false,
+      hasMainBets,
+      difference,
+    };
+  }
+  if (tigerAmount > dragonAmount) {
+    return {
+      dragonAmount,
+      tigerAmount,
+      tieAmount,
+      highestSide: 'Tiger',
+      lowestSide: 'Dragon',
+      highestAmount: tigerAmount,
+      lowestAmount: dragonAmount,
+      isEqual: false,
+      hasMainBets,
+      difference,
+    };
+  }
+  return {
+    dragonAmount,
+    tigerAmount,
+    tieAmount,
+    highestSide: null,
+    lowestSide: null,
+    highestAmount: dragonAmount,
+    lowestAmount: tigerAmount,
+    isEqual: true,
+    hasMainBets,
+    difference: 0,
+  };
+}
 
 export function fmtMoney(val: number, signed = false): string {
   const abs = Math.abs(Math.round(val * 100) / 100);
@@ -24,7 +86,13 @@ export function explainLastRound(
 ): string {
   if (!result) {
     if (snapshot && snapshot.mode === 'LIVE') {
-      return `Live feed active on Round #${snapshot.roundId}. Dragon has ${fmtMoney(snapshot.totalStakes.Dragon)}, Tiger has ${fmtMoney(snapshot.totalStakes.Tiger)} (gap ${fmtMoney(snapshot.currentExposure)}).`;
+      const cmp = getLiveBetSideComparison(snapshot.totalStakes);
+      const sideSummary = cmp.hasMainBets
+        ? cmp.isEqual
+          ? `Equal bets on Dragon & Tiger (${fmtMoney(cmp.dragonAmount)} each)`
+          : `Highest bet: ${cmp.highestSide} (${fmtMoney(cmp.highestAmount)}) · Lowest bet: ${cmp.lowestSide} (${fmtMoney(cmp.lowestAmount)})`
+        : 'Waiting for Dragon/Tiger bets';
+      return `Live feed active on Round #${snapshot.roundId}. ${sideSummary} (gap ${fmtMoney(snapshot.currentExposure)}).`;
     }
     return 'Betting is open. Once cards are dealt, this box explains the stakes, the gap, what the bot bet, and the round outcome.';
   }

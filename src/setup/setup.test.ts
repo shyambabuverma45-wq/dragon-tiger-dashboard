@@ -924,8 +924,15 @@ test('DB-unavailable fallback enters ephemeral mode, keeps /healthz up, shows re
 
       const healthz = await fetch(`${baseUrl}/healthz`);
       assert.equal(healthz.status, 200);
+      assert.equal(healthz.headers.get('cache-control'), 'no-store');
       const healthJson = (await healthz.json()) as {status: string};
       assert.equal(healthJson.status, 'ok');
+
+      const apiHealthz = await fetch(`${baseUrl}/api/healthz`);
+      assert.equal(apiHealthz.status, 200);
+      assert.equal(apiHealthz.headers.get('cache-control'), 'no-store');
+      const apiHealthJson = (await apiHealthz.json()) as {status: string};
+      assert.equal(apiHealthJson.status, 'ok');
 
       const deployHealth = await fetch(`${baseUrl}/api/setup/deployment-health`);
       assert.equal(deployHealth.status, 200);
@@ -1009,4 +1016,87 @@ test('Setup Center health badge is green for auto-persistent key, warns on Cloud
     }
   });
 });
+
+test('writable SQLite ignores non-64-hex SETUP_ENCRYPTION_KEY, uses auto-persistent ok status, and emits yellow AI Studio Secrets warning without leaking keys', async () => {
+  await withRestoredEnv(async () => {
+    delete process.env.SETUP_ENCRYPTION_KEY;
+    delete process.env.MYSQL_URL;
+    delete process.env.K_SERVICE;
+    process.env.NODE_ENV = 'development';
+    clearAutoPersistedEncryptionKey();
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hbb-dev-auto-'));
+    const dbPath = path.join(tmpDir, 'setup-center.db');
+
+    let server: http.Server | null = null;
+    try {
+      // Simulate malformed non-64-hex secret set BEFORE server startup (even in production)
+      process.env.NODE_ENV = 'production';
+      process.env.SETUP_ENCRYPTION_KEY = 'bad-short-non-hex-key-999';
+
+      const ctx = createAgentExpressApp({
+        workspaceRoot: process.cwd(),
+        setupDbPath: dbPath,
+        setupAllowLoopback: true,
+      });
+      dbsToClose.push(ctx.setup.db);
+
+      const storedSecret = ctx.setup.db.sqlDriver.queryOne<{value: string}>(
+        'SELECT value FROM app_secrets WHERE name = ?',
+        [APP_ENCRYPTION_SECRET_NAME]
+      )?.value;
+      assert.ok(storedSecret && storedSecret.length === 64);
+
+      server = http.createServer(ctx.app);
+      await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+      const addr = server.address() as {port: number};
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+      // 1. /api/healthz returns HTTP 200 with Cache-Control: no-store
+      const hRes = await fetch(`${baseUrl}/api/healthz`);
+      assert.equal(hRes.status, 200);
+      assert.equal(hRes.headers.get('cache-control'), 'no-store');
+      const hJson = (await hRes.json()) as {status: string; uptime: number; time: string};
+      assert.equal(hJson.status, 'ok');
+
+      // 2. Non-64-hex SETUP_ENCRYPTION_KEY -> ignored, auto-persistent key from app_secrets -> status ok + yellow warning, NO derived-weak
+      const res2 = await fetch(`${baseUrl}/api/setup/deployment-health`);
+      assert.equal(res2.status, 200);
+      const text2 = await res2.text();
+      assert.equal(text2.includes('bad-short-non-hex-key-999'), false);
+      assert.equal(text2.includes(storedSecret), false);
+      assert.equal(text2.includes('derived-weak'), false);
+      const json2 = JSON.parse(text2) as {
+        items: Array<{key: string; status: string; detail: string; instruction?: string}>;
+      };
+      const enc2 = json2.items.find((i) => i.key === 'encryption_key');
+      assert.equal(enc2?.status, 'ok');
+      assert.match(enc2?.detail ?? '', /auto-persistent/);
+      assert.equal(
+        enc2?.instruction,
+        'SETUP_ENCRYPTION_KEY galat format mein hai aur ignore ki gayi; AI Studio Secrets se ise hata dein.'
+      );
+
+      // 3. Clearing SETUP_ENCRYPTION_KEY removes the yellow invalid-key warning and stays auto-persistent ok
+      delete process.env.SETUP_ENCRYPTION_KEY;
+      const res1 = await fetch(`${baseUrl}/api/setup/deployment-health`);
+      assert.equal(res1.status, 200);
+      const json1 = (await res1.json()) as {
+        items: Array<{key: string; status: string; detail: string; instruction?: string}>;
+      };
+      const enc1 = json1.items.find((i) => i.key === 'encryption_key');
+      assert.equal(enc1?.status, 'ok');
+      assert.match(enc1?.detail ?? '', /auto-persistent/);
+      assert.doesNotMatch(enc1?.instruction ?? '', /galat format|AI Studio Secrets/);
+
+      ctx.setup.controller.dispose();
+    } finally {
+      if (server) {
+        await new Promise<void>((resolve) => server!.close(() => resolve()));
+      }
+      fs.rmSync(tmpDir, {recursive: true, force: true});
+    }
+  });
+});
+
 

@@ -47,8 +47,16 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
-        navigateFallbackDenylist: [/^\/api\//],
+        navigateFallbackDenylist: [/^\/api\//, /^\/api\/healthz$/, /^\/healthz$/, /^\/install\//],
         runtimeCaching: [
+          {
+            urlPattern: /^\/api\/healthz$/i,
+            handler: 'NetworkOnly',
+          },
+          {
+            urlPattern: /^\/healthz$/i,
+            handler: 'NetworkOnly',
+          },
           {
             urlPattern: /^\/api\/.*/i,
             handler: 'NetworkOnly',

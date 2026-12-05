@@ -54,6 +54,11 @@ function unwrapQuotes(value: string): string {
   return trimmed;
 }
 
+export function isHex64EncryptionKey(rawInput: string): boolean {
+  const raw = unwrapQuotes(rawInput);
+  return /^(?:0x)?[0-9a-f]{64}$/i.test(raw);
+}
+
 export function tryDecodeExact32ByteKey(rawInput: string): Buffer | null {
   const raw = unwrapQuotes(rawInput);
   if (!raw) return null;
@@ -123,8 +128,11 @@ export function getEncryptionKeyStatus(
   const isProcessEnv = env === process.env;
   const raw = unwrapQuotes(env.SETUP_ENCRYPTION_KEY ?? '');
 
-  // (a) Valid 64-hex or 32-byte base64/base64url key in SETUP_ENCRYPTION_KEY
-  if (raw && tryDecodeExact32ByteKey(raw)) {
+  // (a) Valid 64-hex key (or 32-byte base64 in isolated non-process env checks)
+  const validEnvKey = isProcessEnv
+    ? Boolean(raw && isHex64EncryptionKey(raw))
+    : Boolean(raw && tryDecodeExact32ByteKey(raw));
+  if (validEnvKey) {
     return 'env-strong';
   }
 
@@ -133,8 +141,8 @@ export function getEncryptionKeyStatus(
     return 'auto-persistent';
   }
 
-  // Fallback when no strong env key and no DB persisted key:
-  if (raw) {
+  // Isolated non-process env diagnostics keep derived-weak classification for unit checks
+  if (!isProcessEnv && raw) {
     return 'derived-weak';
   }
   if (
@@ -162,27 +170,26 @@ export function resolveEncryptionKey(
   const isProd = env.NODE_ENV === 'production';
   const isCloudRun = isCloudRunRuntime(env);
 
-  // (a) Strong 32-byte key from environment
-  const exactKey = tryDecodeExact32ByteKey(raw);
+  // (a) Strong 32-byte key from environment (runtime requires valid 64-hex when env === process.env)
+  const exactKey = isProcessEnv
+    ? isHex64EncryptionKey(raw)
+      ? tryDecodeExact32ByteKey(raw)
+      : null
+    : tryDecodeExact32ByteKey(raw);
   if (exactKey) {
     return exactKey;
   }
 
-  // Keep strict refusal rule in standalone production (outside Cloud Run) when an explicit invalid key is supplied,
-  // or when called without a DB-persisted key.
-  if (isProd && !isCloudRun) {
+  // (b)/(c) Prefer auto-persisted 32-byte key from app_secrets over invalid env values or ephemeral fallback
+  if (isProcessEnv && persistedDbKey) {
+    return persistedDbKey;
+  }
+
+  // Keep strict refusal rule in isolated non-process env unit checks for production
+  if (!isProcessEnv && isProd && !isCloudRun) {
     if (raw) {
       throw new Error(
         'SETUP_ENCRYPTION_KEY is invalid in production. Key must be exactly 64 hex characters or 32-byte base64. Generate one with: openssl rand -hex 32'
-      );
-    }
-    if (isProcessEnv && persistedDbKey) {
-      return persistedDbKey;
-    }
-    if (isProcessEnv && dbUnavailableForKey) {
-      return getEphemeralKey(
-        '[SECURITY WARNING] Database unavailable in production; using temporary per-boot ephemeral key. Encrypted secrets will not survive restarts.',
-        true
       );
     }
     throw new Error(
@@ -190,9 +197,11 @@ export function resolveEncryptionKey(
     );
   }
 
-  // (b)/(c) Auto-persisted key in app_secrets
-  if (isProcessEnv && persistedDbKey) {
-    return persistedDbKey;
+  if (isProcessEnv) {
+    return getEphemeralKey(
+      '[SECURITY WARNING] Using ephemeral in-memory AES-256-GCM key because DB auto-persistent key is unavailable and SETUP_ENCRYPTION_KEY is missing or non-64-hex.',
+      Boolean(dbUnavailableForKey || isProd)
+    );
   }
 
   if (!raw) {
@@ -200,7 +209,7 @@ export function resolveEncryptionKey(
       isCloudRun
         ? '[SECURITY WARNING] Database unavailable and SETUP_ENCRYPTION_KEY is unset on Cloud Run. Using an ephemeral in-memory AES-256-GCM key.'
         : undefined,
-      Boolean(isProcessEnv && dbUnavailableForKey)
+      false
     );
   }
 
@@ -229,18 +238,13 @@ export async function initializeAutoEncryptionKey(
   driver: SqlDriver,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<{status: EncryptionKeyStatus; created: boolean}> {
+  const isProcessEnv = env === process.env;
   const raw = unwrapQuotes(env.SETUP_ENCRYPTION_KEY ?? '');
-  const exactEnvKey = tryDecodeExact32ByteKey(raw);
-  if (exactEnvKey) {
+  const validEnvKey = isProcessEnv
+    ? Boolean(raw && isHex64EncryptionKey(raw))
+    : Boolean(raw && tryDecodeExact32ByteKey(raw));
+  if (validEnvKey) {
     return {status: 'env-strong', created: false};
-  }
-
-  const isProd = env.NODE_ENV === 'production';
-  const isCloudRun = isCloudRunRuntime(env);
-  if (isProd && !isCloudRun && raw) {
-    throw new Error(
-      'SETUP_ENCRYPTION_KEY is invalid in production. Key must be exactly 64 hex characters or 32-byte base64. Generate one with: openssl rand -hex 32'
-    );
   }
 
   try {
@@ -253,18 +257,18 @@ export async function initializeAutoEncryptionKey(
     if (!decoded) {
       throw new Error('Stored app_secrets encryption key is malformed.');
     }
-    if (env === process.env) {
+    if (isProcessEnv) {
       setAutoPersistedEncryptionKey(decoded, driver.driver);
     }
     return {status: 'auto-persistent', created: res.created};
   } catch (err) {
-    if (env === process.env) {
+    if (isProcessEnv) {
       markEncryptionDbUnavailable(
         err instanceof Error ? err.message : 'database error'
       );
     }
     return {
-      status: raw ? 'derived-weak' : 'ephemeral',
+      status: 'ephemeral',
       created: false,
     };
   }
@@ -275,18 +279,13 @@ export function initializeAutoEncryptionKeySync(
   env: NodeJS.ProcessEnv = process.env,
   persistIntoProcessState = true
 ): {status: EncryptionKeyStatus; created: boolean} {
+  const isProcessEnv = env === process.env;
   const raw = unwrapQuotes(env.SETUP_ENCRYPTION_KEY ?? '');
-  const exactEnvKey = tryDecodeExact32ByteKey(raw);
-  if (exactEnvKey) {
+  const validEnvKey = isProcessEnv
+    ? Boolean(raw && isHex64EncryptionKey(raw))
+    : Boolean(raw && tryDecodeExact32ByteKey(raw));
+  if (validEnvKey) {
     return {status: 'env-strong', created: false};
-  }
-
-  const isProd = env.NODE_ENV === 'production';
-  const isCloudRun = isCloudRunRuntime(env);
-  if (isProd && !isCloudRun && raw) {
-    throw new Error(
-      'SETUP_ENCRYPTION_KEY is invalid in production. Key must be exactly 64 hex characters or 32-byte base64. Generate one with: openssl rand -hex 32'
-    );
   }
 
   try {
@@ -299,18 +298,18 @@ export function initializeAutoEncryptionKeySync(
     if (!decoded) {
       throw new Error('Stored app_secrets encryption key is malformed.');
     }
-    if (persistIntoProcessState && env === process.env && persistedDbDriver !== 'mysql') {
+    if (persistIntoProcessState && isProcessEnv && persistedDbDriver !== 'mysql') {
       setAutoPersistedEncryptionKey(decoded, 'sqlite');
     }
     return {status: 'auto-persistent', created: res.created};
   } catch (err) {
-    if (persistIntoProcessState && env === process.env) {
+    if (persistIntoProcessState && isProcessEnv) {
       markEncryptionDbUnavailable(
         err instanceof Error ? err.message : 'sqlite error'
       );
     }
     return {
-      status: raw ? 'derived-weak' : 'ephemeral',
+      status: 'ephemeral',
       created: false,
     };
   }

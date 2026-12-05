@@ -453,6 +453,119 @@
   font-size: 0.82rem;
 }
 
+/* Live Highest vs Lowest Bet Indicators */
+.bet-extremes-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.bet-extreme-box {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bet-extreme-box.is-highest {
+  border-color: rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.bet-extreme-box.is-lowest {
+  border-color: rgba(16, 185, 129, 0.5);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.bet-extreme-box.is-equal {
+  border-color: var(--border-strong);
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.bet-extreme-label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.bet-extreme-val {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.92rem;
+  font-weight: 700;
+}
+
+.bet-rank-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+
+.bet-tag-highest {
+  background: rgba(245, 158, 11, 0.2);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  color: #fcd34d;
+}
+
+.bet-tag-lowest {
+  background: rgba(16, 185, 129, 0.2);
+  border: 1px solid rgba(16, 185, 129, 0.55);
+  color: #6ee7b7;
+}
+
+.bet-tag-equal {
+  background: rgba(148, 163, 184, 0.2);
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  color: #cbd5e1;
+}
+
+.cr-live-stakes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.cr-live-stake-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.78rem;
+}
+
+.cr-live-stake-pill.is-highest {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.cr-live-stake-pill.is-lowest {
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+@media (max-width: 560px) {
+  .bet-extremes-grid,
+  .cr-live-stakes {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Cards Reveal & Round Explainer */
 .cards-arena {
   display: flex;
@@ -2466,6 +2579,67 @@ body.ai-drawer-open {
 
 .wiz-item-opt {
   color: var(--text-muted);
+}
+
+.wiz-diag-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
+}
+
+.wiz-diag-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  font-size: 0.78rem;
+}
+
+.wiz-diag-card.wiz-item-ok {
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.wiz-diag-card.wiz-item-missing {
+  border-color: rgba(239, 68, 68, 0.55);
+}
+
+.wiz-diag-card.wiz-item-opt {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.wiz-diag-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.wiz-diag-url {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.72rem;
+  color: #bae6fd;
+  word-break: break-all;
+}
+
+.wiz-diag-detail {
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  line-height: 1.35;
+}
+
+.wiz-diag-warn {
+  margin-top: 2px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fde68a;
+  font-size: 0.74rem;
+  line-height: 1.35;
 }
 
 .wiz-preflight-list {

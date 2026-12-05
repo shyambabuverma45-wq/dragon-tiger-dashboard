@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/engine/decideBet.test.ts src/engine/sideBets.test.ts src/engine/autoDetect.test.ts src/ui/liveSetupWizard.test.ts src/agent/installScript.test.ts src/agent/agent.test.ts src/setup/setup.test.ts"
+    "test": "node --experimental-strip-types --test src/engine/decideBet.test.ts src/engine/sideBets.test.ts src/engine/autoDetect.test.ts src/ui/liveSetupWizard.test.ts src/ui/cardReveal.test.ts src/agent/installScript.test.ts src/agent/agent.test.ts src/setup/setup.test.ts src/agent/openClawBridge.test.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-simd-compat": "^0.19.3",

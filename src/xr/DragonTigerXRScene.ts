@@ -659,7 +659,21 @@ export class DragonTigerXRScene extends xb.Script {
             ? '#ef4444'
             : '#94a3b8';
 
-    this.exposureBannerText.text = `Gap: ${formatCurrency(s.currentExposure)} (Thr ${formatCurrency(s.settings.safety.threshold)}) · Pool: ${formatCurrency(s.totalTableStake)}`;
+    if (s.mode === 'LIVE') {
+      const dStake = s.totalStakes.Dragon;
+      const tStake = s.totalStakes.Tiger;
+      const sideCompare =
+        dStake === tStake
+          ? dStake > 0
+            ? `Equal (${formatCurrency(dStake)})`
+            : 'No bets yet'
+          : dStake > tStake
+            ? `High: DRAGON (${formatCurrency(dStake)}) · Low: TIGER (${formatCurrency(tStake)})`
+            : `High: TIGER (${formatCurrency(tStake)}) · Low: DRAGON (${formatCurrency(dStake)})`;
+      this.exposureBannerText.text = `${sideCompare} · Gap: ${formatCurrency(s.currentExposure)}`;
+    } else {
+      this.exposureBannerText.text = `Gap: ${formatCurrency(s.currentExposure)} (Thr ${formatCurrency(s.settings.safety.threshold)}) · Pool: ${formatCurrency(s.totalTableStake)}`;
+    }
     this.plannedBetText.text = s.plannedBet
       ? `Next Planned: ${s.plannedBet.side.toUpperCase()} ${formatCurrency(s.plannedBet.amount)} (${s.plannedBet.reason})`
       : 'Next Planned: Skip (within limits or equal)';
@@ -703,15 +717,41 @@ export class DragonTigerXRScene extends xb.Script {
         'Fair RNG: crypto.getRandomValues(), independent of bets.';
     }
 
-    const resId = s.lastResult?.roundId ?? -1;
-    if (
-      this.lastRenderedPhase !== s.phase ||
-      this.lastRenderedResultId !== resId
-    ) {
-      this.lastRenderedPhase = s.phase;
-      this.lastRenderedResultId = resId;
+    const isLive = s.mode === 'LIVE';
+    const liveD = isLive ? (s.liveCards.dragon ?? s.lastLiveResult?.dragonCard ?? null) : null;
+    const liveT = isLive ? (s.liveCards.tiger ?? s.lastLiveResult?.tigerCard ?? null) : null;
+    const liveWinner =
+      isLive && liveD && liveT
+        ? liveD.rank > liveT.rank
+          ? 'Dragon'
+          : liveT.rank > liveD.rank
+            ? 'Tiger'
+            : 'Tie'
+        : (s.lastLiveResult?.winner ?? null);
 
-      if (s.phase === 'RESULT' && s.lastResult) {
+    const resKey = isLive
+      ? `live_${s.roundId}_${liveD ? `${liveD.label}${liveD.suit}` : 'none'}_${liveT ? `${liveT.label}${liveT.suit}` : 'none'}`
+      : `sim_${s.phase}_${s.lastResult?.roundId ?? -1}`;
+
+    if (this.lastRenderedResultId !== resKey) {
+      this.lastRenderedResultId = resKey;
+
+      if (isLive && (liveD || liveT)) {
+        drawPlayingCardCanvas(
+          this.dragonCardCanvas,
+          liveD,
+          'DRAGON',
+          '#ef4444',
+          liveWinner === 'Dragon'
+        );
+        drawPlayingCardCanvas(
+          this.tigerCardCanvas,
+          liveT,
+          'TIGER',
+          '#f59e0b',
+          liveWinner === 'Tiger'
+        );
+      } else if (!isLive && s.phase === 'RESULT' && s.lastResult) {
         drawPlayingCardCanvas(
           this.dragonCardCanvas,
           s.lastResult.dragonCard,

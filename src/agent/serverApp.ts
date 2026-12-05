@@ -6,7 +6,6 @@ import {Server as SocketIOServer} from 'socket.io';
 import {
   getEncryptionKeyStatus,
   initializeAutoEncryptionKey,
-  isCloudRunRuntime,
   markEncryptionDbUnavailable,
   tryDecodeExact32ByteKey,
 } from '../setup/crypto.ts';
@@ -27,6 +26,7 @@ import {getProviderStatuses, ResilientProviderRouter} from './providers.ts';
 import {redactSecrets, resolveSafeWorkspacePath} from './securityPolicy.ts';
 import {AutonomousTaskManager} from './taskManager.ts';
 import {AGENT_TOOLS, ToolExecutionEngine} from './toolEngine.ts';
+import {registerOpenClawRoutes} from './openClawBridge.ts';
 import type {AgentBootstrapPayload, AgentSSEEvent} from './types.ts';
 import {buildProjectZipBuffer} from './zipExporter.ts';
 
@@ -213,16 +213,35 @@ export function createAgentExpressApp(opts?: {
   app.set('trust proxy', true);
   app.use(express.json({limit: '2mb'}));
 
-  app.get('/healthz', (_req, res) => {
+  app.use((req, res, next) => {
+    const reqOrigin = req.get('origin')?.trim();
+    if (reqOrigin && getAllowedAgentOrigins().has(reqOrigin)) {
+      res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-CSRF-Token, X-Requested-With');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    }
+    next();
+  });
+
+  const sendHealthz = (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       status: 'ok',
       uptime: Math.round(process.uptime()),
       time: new Date().toISOString(),
     });
-  });
+  };
+  app.get('/healthz', sendHealthz);
+  app.get('/api/healthz', sendHealthz);
 
   app.use('/api/setup', setup.router);
+  registerOpenClawRoutes(app, () => memory.getSnapshot(), orchestrator);
 
   app.get('/install/hbb.user.js', (req, res) => {
     const site = typeof req.query.site === 'string' ? req.query.site : '';
@@ -871,16 +890,14 @@ function resolveServerPort(explicitPort?: number): number {
 }
 
 export async function startAgentServer(port?: number): Promise<void> {
-  // Refuse only when an explicit malformed SETUP_ENCRYPTION_KEY is supplied in standalone production.
-  // When unset, SetupDatabase / MySQL automatically loads or generates a persistent 32-byte key in app_secrets.
+  // Ignore malformed SETUP_ENCRYPTION_KEY instead of crashing or using derived-weak;
+  // SetupDatabase / MySQL will use the auto-persistent 32-byte key in app_secrets.
   if (
-    process.env.NODE_ENV === 'production' &&
-    !isCloudRunRuntime(process.env) &&
     process.env.SETUP_ENCRYPTION_KEY?.trim() &&
     !tryDecodeExact32ByteKey(process.env.SETUP_ENCRYPTION_KEY)
   ) {
-    throw new Error(
-      'SETUP_ENCRYPTION_KEY is invalid in production. Key must be exactly 64 hex characters or 32-byte base64. Generate one with: openssl rand -hex 32'
+    console.warn(
+      '[SECURITY WARNING] SETUP_ENCRYPTION_KEY has an invalid format and will be ignored in favor of the auto-persistent app_secrets database key.'
     );
   }
 

@@ -1,5 +1,5 @@
 import type {SimulationSnapshot} from '../types.ts';
-import {fmtMoney} from './formatters.ts';
+import {fmtMoney, getLiveBetSideComparison} from './formatters.ts';
 
 export interface KpiGridController {
   update: (snap: SimulationSnapshot) => void;
@@ -54,9 +54,21 @@ export function createKpiGrid(container: HTMLElement): KpiGridController {
       const overThr = snap.currentExposure > snap.settings.safety.threshold;
       expVal.textContent = fmtMoney(snap.currentExposure);
       expVal.className = `kpi-value mono ${overThr ? 'text-amber' : 'text-green'}`;
-      expSub.textContent = snap.plannedBet
-        ? `Next: ${snap.plannedBet.side} ${fmtMoney(snap.plannedBet.amount)} (${snap.plannedBet.reason})`
-        : 'Next: Skip (balanced or capped)';
+      if (snap.mode === 'LIVE') {
+        const cmp = getLiveBetSideComparison(snap.totalStakes);
+        const sideMeta = !cmp.hasMainBets
+          ? 'No bets yet'
+          : cmp.isEqual
+            ? `Equal ${fmtMoney(cmp.dragonAmount)}`
+            : `High: ${cmp.highestSide} ${fmtMoney(cmp.highestAmount)} · Low: ${cmp.lowestSide} ${fmtMoney(cmp.lowestAmount)}`;
+        expSub.textContent = snap.plannedBet
+          ? `${sideMeta} · Next: ${snap.plannedBet.side} ${fmtMoney(snap.plannedBet.amount)}`
+          : sideMeta;
+      } else {
+        expSub.textContent = snap.plannedBet
+          ? `Next: ${snap.plannedBet.side} ${fmtMoney(snap.plannedBet.amount)} (${snap.plannedBet.reason})`
+          : 'Next: Skip (balanced or capped)';
+      }
 
       pnlVal.textContent = fmtMoney(snap.dailyCombinedHousePnL, true);
       pnlVal.className = `kpi-value mono ${

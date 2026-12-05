@@ -8,6 +8,12 @@ import type {
   SetupStrategyRiskSettings,
   SetupUserRole,
 } from '../setup/types.ts';
+import {
+  buildWizardApiUrl,
+  normalizeWizardApiBase,
+  probeServerHealth,
+  type HealthProbeResult,
+} from './healthProbe.ts';
 
 export class SetupApiError extends Error {
   readonly status: number;
@@ -35,6 +41,19 @@ export class SetupApiError extends Error {
 export class SetupClient {
   private csrfToken = '';
   private socket: Socket | null = null;
+  private readonly apiBase?: string;
+
+  constructor(opts?: {apiBase?: string}) {
+    this.apiBase = opts?.apiBase;
+  }
+
+  private url(routePath: string): string {
+    return buildWizardApiUrl(routePath, this.apiBase);
+  }
+
+  checkHealth(fetchFn?: typeof fetch): Promise<HealthProbeResult> {
+    return probeServerHealth({apiBase: this.apiBase, fetchFn});
+  }
 
   setCsrfToken(token: string): void {
     this.csrfToken = token || '';
@@ -55,7 +74,7 @@ export class SetupClient {
       }
     }
 
-    const res = await fetch(`/api/setup${url}`, {
+    const res = await fetch(this.url(`/api/setup${url}`), {
       method,
       credentials: 'include',
       headers,
@@ -324,7 +343,7 @@ export class SetupClient {
   }
 
   async downloadSettingsJson(): Promise<void> {
-    const res = await fetch('/api/setup/export/settings', {
+    const res = await fetch(this.url('/api/setup/export/settings'), {
       credentials: 'include',
       headers: {'X-Requested-With': 'dt-setup-spa'},
     });
@@ -334,7 +353,7 @@ export class SetupClient {
   }
 
   async downloadAuditCsv(): Promise<void> {
-    const res = await fetch('/api/setup/export/audit.csv', {
+    const res = await fetch(this.url('/api/setup/export/audit.csv'), {
       credentials: 'include',
       headers: {'X-Requested-With': 'dt-setup-spa'},
     });
@@ -360,11 +379,17 @@ export class SetupClient {
   connectLiveSocket(onLiveStrip: (strip: LiveStatusStripState) => void): void {
     if (this.socket) return;
     try {
-      this.socket = io({
+      const envBase =
+        typeof import.meta !== 'undefined' && import.meta.env
+          ? (import.meta.env as Record<string, string | undefined>).VITE_AGENT_API_BASE
+          : '';
+      const base = normalizeWizardApiBase(this.apiBase ?? envBase);
+      const socketOpts = {
         path: '/socket.io/',
         withCredentials: true,
         transports: ['websocket', 'polling'],
-      });
+      };
+      this.socket = base ? io(base, socketOpts) : io(socketOpts);
       this.socket.on('setup:live_strip', (strip: LiveStatusStripState) => {
         onLiveStrip(strip);
       });

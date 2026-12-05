@@ -4,7 +4,9 @@ import type {Server as SocketIOServer} from 'socket.io';
 import {
   getAutoPersistedKeyDriver,
   getEncryptionKeyStatus,
+  initializeAutoEncryptionKeySync,
   isCloudRunRuntime,
+  isHex64EncryptionKey,
   isPersistentEncryptionConfigured,
   validateExternalUrl,
 } from './crypto.ts';
@@ -462,6 +464,17 @@ export class SetupBotController {
     const mysqlOk = this.mysqlHealth.connected && this.mysqlHealth.migrationsApplied;
     const isCloudRun = isCloudRunRuntime();
     const sqliteFileOnCloudRun = isCloudRun && !mysqlOk && this.db.dbPath !== ':memory:';
+    const rawEnvKey = (process.env.SETUP_ENCRYPTION_KEY ?? '').trim();
+    const hasInvalidEnvKey = Boolean(rawEnvKey) && !isHex64EncryptionKey(rawEnvKey);
+
+    // Auto-persist into writable SQLite app_secrets whenever SETUP_ENCRYPTION_KEY is empty OR non-64-hex.
+    if (dbOk && this.db.dbPath !== ':memory:') {
+      const initialStatus = getEncryptionKeyStatus();
+      if (initialStatus !== 'env-strong' || hasInvalidEnvKey) {
+        initializeAutoEncryptionKeySync(this.db.sqlDriver, process.env, true);
+      }
+    }
+
     const keyStatus = getEncryptionKeyStatus();
     const persistentKey = isPersistentEncryptionConfigured();
     const persistedDriver = getAutoPersistedKeyDriver();
@@ -470,42 +483,49 @@ export class SetupBotController {
     let encryptionDetail = '';
     let encryptionInstruction: string | undefined;
 
-    switch (keyStatus) {
-      case 'env-strong':
-        encryptionBadgeStatus = 'ok';
-        encryptionDetail =
-          'Status: env-strong — 32-byte key active from SETUP_ENCRYPTION_KEY environment variable.';
-        break;
-      case 'auto-persistent':
-        encryptionBadgeStatus = 'ok';
-        encryptionDetail = `Status: auto-persistent — 32-byte key auto-generated and saved in ${persistedDriver === 'mysql' ? 'MySQL' : 'SQLite'} app_secrets table.`;
-        if (sqliteFileOnCloudRun && persistedDriver !== 'mysql') {
-          encryptionInstruction =
-            'पीली चेतावनी: Cloud Run पर SQLite फ़ाइल रीस्टार्ट पर मिट सकती है; स्थायी key और डेटा के लिए MYSQL_URL जोड़ें।';
-        }
-        break;
-      case 'derived-weak':
-        encryptionBadgeStatus = 'failed';
-        encryptionDetail =
-          'Status: derived-weak — non-standard SETUP_ENCRYPTION_KEY fallback active (less secure).';
-        encryptionInstruction =
-          'Replace SETUP_ENCRYPTION_KEY with a 64-hex key (openssl rand -hex 32) or clear it to let the DB generate a strong key.';
-        break;
-      case 'ephemeral':
-        encryptionBadgeStatus = 'failed';
-        encryptionDetail =
-          'Status: ephemeral — database unavailable, using temporary in-memory key (secrets will reset on restart).';
-        encryptionInstruction =
-          'Ensure writable database storage or set a 64-hex SETUP_ENCRYPTION_KEY.';
-        break;
-      case 'dev':
-      default:
-        encryptionBadgeStatus = 'pending';
-        encryptionDetail =
-          'Status: dev — development per-boot ephemeral key active (not persistent across restarts).';
-        encryptionInstruction =
-          'In production, DB auto-persistence or a 64-hex SETUP_ENCRYPTION_KEY protects credentials.';
-        break;
+    const invalidKeyWarning =
+      'SETUP_ENCRYPTION_KEY galat format mein hai aur ignore ki gayi; AI Studio Secrets se ise hata dein.';
+
+    if (hasInvalidEnvKey && persistedDriver) {
+      encryptionBadgeStatus = 'ok';
+      encryptionDetail = `Status: auto-persistent — 32-byte key auto-generated and saved in ${persistedDriver === 'mysql' ? 'MySQL' : 'SQLite'} app_secrets table.`;
+      encryptionInstruction = invalidKeyWarning;
+    } else {
+      switch (keyStatus) {
+        case 'env-strong':
+          encryptionBadgeStatus = 'ok';
+          encryptionDetail =
+            'Status: env-strong — 64-hex 32-byte key active from SETUP_ENCRYPTION_KEY environment variable.';
+          break;
+        case 'auto-persistent':
+          encryptionBadgeStatus = 'ok';
+          encryptionDetail = `Status: auto-persistent — 32-byte key auto-generated and saved in ${persistedDriver === 'mysql' ? 'MySQL' : 'SQLite'} app_secrets table.`;
+          if (hasInvalidEnvKey) {
+            encryptionInstruction = invalidKeyWarning;
+          } else if (sqliteFileOnCloudRun && persistedDriver !== 'mysql') {
+            encryptionInstruction =
+              'पीली चेतावनी: Cloud Run पर SQLite फ़ाइल रीस्टार्ट पर मिट सकती है; स्थायी key और डेटा के लिए MYSQL_URL जोड़ें।';
+          }
+          break;
+        case 'derived-weak':
+        case 'ephemeral':
+          encryptionBadgeStatus = 'failed';
+          encryptionDetail =
+            'Status: ephemeral — database unavailable, using temporary in-memory key (secrets will reset on restart).';
+          encryptionInstruction = hasInvalidEnvKey
+            ? invalidKeyWarning
+            : 'ठीक कैसे करें: लिखने योग्य .agent-data डेटाबेस सुनिश्चित करें या 64 hex अक्षरों की SETUP_ENCRYPTION_KEY सेट करें।';
+          break;
+        case 'dev':
+        default:
+          encryptionBadgeStatus = 'pending';
+          encryptionDetail =
+            'Status: dev — development per-boot ephemeral key active (not persistent across restarts).';
+          encryptionInstruction = hasInvalidEnvKey
+            ? invalidKeyWarning
+            : 'ठीक कैसे करें: SETUP_ENCRYPTION_KEY खाली रखकर लिखने योग्य SQLite DB (.agent-data/setup-center.db) इस्तेमाल करें या 64 hex key सेट करें।';
+          break;
+      }
     }
 
     const sqliteStatus = !dbOk
@@ -526,12 +546,12 @@ export class SetupBotController {
       ? 'pending'
       : mysqlOk
         ? 'ok'
-        : 'failed';
+        : 'pending';
     const mysqlDetail = !mysqlConfigured
       ? 'MYSQL_URL is not configured (using embedded SQLite locally).'
       : mysqlOk
         ? 'MySQL connected; schema_migrations and app_secrets verified.'
-        : this.mysqlHealth.error || 'MySQL connection or migration check failed.';
+        : `${this.mysqlHealth.error || 'MySQL connection failed'} (using SQLite local database fallback).`;
 
     return [
       {

@@ -5,7 +5,11 @@ import {JSDOM} from 'jsdom';
 
 import {DragonTigerEngine} from '../engine/DragonTigerEngine.ts';
 import type {SimulationSnapshot} from '../types.ts';
+import {probeServerHealth} from './healthProbe.ts';
+import {SetupClient} from './setupClient.ts';
 import {
+  buildLiveConnectionDiagnostics,
+  buildWizardApiUrl,
   createLiveSetupWizard,
   evaluateLiveWizardState,
   LIVE_WIZARD_STORAGE_KEY,
@@ -308,4 +312,248 @@ test('engine starter bet cap engages on first LIVE launch and clears when user r
   const haltedSnap = engine.getSnapshot();
   assert.equal(haltedSnap.botEnabled, false);
   assert.match(haltedSnap.liveWizard.balanceVerificationError, /balance कम नहीं हुआ/);
+});
+
+test('pingLiveBridge sends ping to liveSource and records pong latency + diagnostics', async () => {
+  const engine = new DragonTigerEngine();
+  const origin = 'https://game.example.com';
+  engine.setLiveOrigin(origin);
+
+  const posted: Array<{msg: unknown; targetOrigin: string}> = [];
+  const fakeSource = {
+    postMessage(msg: unknown, targetOrigin: string) {
+      posted.push({msg, targetOrigin});
+      const payload = msg as {source?: string; type?: string; ts?: number};
+      if (payload?.source === 'HBB-DASH' && payload?.type === 'ping') {
+        engine.handleBridgeMessage({
+          origin,
+          source: fakeSource as unknown as MessageEventSource,
+          data: {
+            source: 'HBB',
+            type: 'pong',
+            pingTs: (payload.ts ?? Date.now()) - 12,
+            roundId: 'R-77',
+            balance: 0,
+            msgs: 3,
+          },
+        });
+      }
+    },
+  };
+
+  engine.handleBridgeMessage({
+    origin,
+    source: fakeSource as unknown as MessageEventSource,
+    data: {
+      source: 'HBB',
+      type: 'state',
+      roundId: 'R-77',
+      timer: 9,
+      balance: 0,
+      dragonTotal: 500,
+      tigerTotal: 900,
+      dryRun: true,
+      running: false,
+    },
+  });
+
+  const pingRes = engine.pingLiveBridge();
+  assert.equal(pingRes.sent, true);
+  assert.ok(
+    posted.some(
+      (p) =>
+        p.targetOrigin === origin &&
+        (p.msg as {type?: string}).type === 'ping'
+    )
+  );
+
+  const snap = engine.getSnapshot();
+  assert.ok(snap.live.lastPongAt !== null && snap.live.lastPongAt !== undefined);
+  assert.ok(
+    typeof snap.live.lastPingLatencyMs === 'number' &&
+      snap.live.lastPingLatencyMs >= 12
+  );
+
+  const diags = buildLiveConnectionDiagnostics({
+    snap,
+    serverEncryptionOk: true,
+    serverHealthOk: true,
+    serverLatencyMs: 8,
+  });
+  assert.equal(diags.find((d) => d.id === 'server')?.status, 'ok');
+  assert.equal(diags.find((d) => d.id === 'origin')?.status, 'ok');
+  assert.equal(diags.find((d) => d.id === 'bridge')?.tag, 'CONNECTED');
+  assert.match(diags.find((d) => d.id === 'bridge')?.detail ?? '', /Ping/);
+  assert.equal(diags.find((d) => d.id === 'stream')?.tag, '0-PTS OK');
+
+  // Interactive checkConnBtn click inside mounted wizard
+  const {document, cleanup} = setupDom();
+  try {
+    const mount = document.getElementById('mount')!;
+    const wiz = createLiveSetupWizard(mount, {
+      engine,
+      lockSiteOrigin: (o) => engine.setLiveOrigin(o),
+      onSetDryRunGuard: () => {},
+      fetchHealthz: async () => true,
+      fetchDeploymentHealth: async () => ({
+        items: [{key: 'encryption_key', status: 'ok'}],
+      }),
+    });
+    wiz.update(engine.getSnapshot(), true);
+    const checkBtn = mount.querySelector<HTMLButtonElement>('[data-wiz="checkConnBtn"]')!;
+    const msgBox = mount.querySelector<HTMLElement>('[data-wiz="connDiagMsg"]')!;
+    checkBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 420));
+    assert.ok(!msgBox.classList.contains('hidden'));
+    assert.match(msgBox.textContent ?? '', /दोनों तरफ़ लाइव कनेक्शन OK/);
+    wiz.dispose();
+  } finally {
+    cleanup();
+  }
+});
+
+test('buildWizardApiUrl uses configured apiBase and Step 3 shows real failure reasons instead of generic error', async () => {
+  assert.equal(
+    buildWizardApiUrl('/healthz', 'https://api.example.com/agent/'),
+    'https://api.example.com/agent/healthz'
+  );
+  assert.equal(buildWizardApiUrl('/api/setup/deployment-health', ''), '/api/setup/deployment-health');
+
+  const {document, cleanup} = setupDom();
+  try {
+    const mount = document.getElementById('mount')!;
+    const engine = new DragonTigerEngine();
+    const wiz = createLiveSetupWizard(mount, {
+      engine,
+      lockSiteOrigin: (o) => engine.setLiveOrigin(o),
+      onSetDryRunGuard: () => {},
+      fetchHealthz: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+      fetchDeploymentHealth: async () => ({
+        items: [
+          {
+            key: 'encryption_key',
+            status: 'failed',
+            detail: 'SETUP_ENCRYPTION_KEY का फ़ॉर्मेट गलत है (ठीक 64 hex अक्षर आवश्यक हैं)।',
+            instruction: 'openssl rand -hex 32 चलाएँ।',
+          },
+        ],
+      }),
+    });
+
+    await wiz.refreshServerHealth();
+    wiz.update(engine.getSnapshot(), true);
+    const serverCard = mount.querySelector<HTMLElement>('[data-wiz-diag="server"]')!;
+    assert.match(serverCard.textContent ?? '', /ECONNREFUSED/);
+    assert.match(serverCard.textContent ?? '', /64 hex/);
+
+    const checkBtn = mount.querySelector<HTMLButtonElement>('[data-wiz="checkConnBtn"]')!;
+    const msgBox = mount.querySelector<HTMLElement>('[data-wiz="connDiagMsg"]')!;
+    checkBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.match(msgBox.textContent ?? '', /सर्वर जाँच विफल/);
+    assert.match(msgBox.textContent ?? '', /ECONNREFUSED/);
+    wiz.dispose();
+  } finally {
+    cleanup();
+  }
+});
+
+test('probeServerHealth and SetupClient check /api/healthz first, fall back to /healthz, and Step 3 shows URL, HTTP status, and yellow encryption warning', async () => {
+  // 1) Primary /api/healthz succeeds -> does not call /healthz
+  const primaryCalls: string[] = [];
+  const client = new SetupClient({apiBase: 'https://api.example.com/proxy/'});
+  const okProbe = await client.checkHealth((async (url: string | URL | Request) => {
+    const u = String(url);
+    primaryCalls.push(u);
+    return new Response(JSON.stringify({status: 'ok', uptime: 12}), {
+      status: 200,
+      headers: {'Content-Type': 'application/json'},
+    });
+  }) as typeof fetch);
+  assert.deepEqual(primaryCalls, ['https://api.example.com/proxy/api/healthz']);
+  assert.equal(okProbe.ok, true);
+  assert.equal(okProbe.httpStatus, 200);
+
+  // 2) Primary /api/healthz returns 404 -> falls back to /healthz
+  const fallbackCalls: string[] = [];
+  const fbProbe = await probeServerHealth({
+    apiBase: 'https://api.example.com',
+    fetchFn: (async (url: string | URL | Request) => {
+      const u = String(url);
+      fallbackCalls.push(u);
+      if (u.endsWith('/api/healthz')) {
+        return new Response('Not Found', {status: 404});
+      }
+      return new Response(JSON.stringify({status: 'ok'}), {
+        status: 200,
+        headers: {'Content-Type': 'application/json'},
+      });
+    }) as typeof fetch,
+  });
+  assert.deepEqual(fallbackCalls, [
+    'https://api.example.com/api/healthz',
+    'https://api.example.com/healthz',
+  ]);
+  assert.equal(fbProbe.ok, true);
+  assert.equal(fbProbe.checkedUrl, 'https://api.example.com/healthz');
+  assert.equal(fbProbe.httpStatus, 200);
+
+  // 3) Step 3 wizard box immediately shows checked URL + HTTP status and yellow warning while staying OK
+  const {document, cleanup} = setupDom();
+  try {
+    const mount = document.getElementById('mount')!;
+    const engine = new DragonTigerEngine();
+    const wizardFetch = (async (url: string | URL | Request) => {
+      const u = String(url);
+      if (u.endsWith('/api/healthz')) {
+        return new Response(JSON.stringify({status: 'ok', uptime: 5, time: '2026-01-01T00:00:00.000Z'}), {
+          status: 200,
+          headers: {'Content-Type': 'application/json'},
+        });
+      }
+      if (u.endsWith('/api/setup/deployment-health')) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                key: 'encryption_key',
+                status: 'ok',
+                detail: 'Status: auto-persistent — 32-byte key auto-generated and saved in SQLite app_secrets table.',
+                instruction:
+                  'SETUP_ENCRYPTION_KEY galat format mein hai aur ignore ki gayi; AI Studio Secrets se ise hata dein.',
+              },
+            ],
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+      return new Response('Not found', {status: 404});
+    }) as typeof fetch;
+
+    const wiz = createLiveSetupWizard(mount, {
+      engine,
+      lockSiteOrigin: (o) => engine.setLiveOrigin(o),
+      onSetDryRunGuard: () => {},
+      fetchFn: wizardFetch,
+    });
+    wiz.update(engine.getSnapshot(), true);
+    await wiz.refreshServerHealth();
+
+    const serverCard = mount.querySelector<HTMLElement>('[data-wiz-diag="server"]')!;
+    const urlBadge = mount.querySelector<HTMLElement>('[data-wiz-diag-url="server"]')!;
+    const warnBox = mount.querySelector<HTMLElement>('[data-wiz-diag-warn="server"]')!;
+
+    assert.ok(serverCard.classList.contains('wiz-item-ok'));
+    assert.match(urlBadge.textContent ?? '', /\/api\/healthz/);
+    assert.match(urlBadge.textContent ?? '', /HTTP 200/);
+    assert.match(
+      warnBox.textContent ?? '',
+      /SETUP_ENCRYPTION_KEY galat format mein hai aur ignore ki gayi; AI Studio Secrets se ise hata dein\./
+    );
+    wiz.dispose();
+  } finally {
+    cleanup();
+  }
 });

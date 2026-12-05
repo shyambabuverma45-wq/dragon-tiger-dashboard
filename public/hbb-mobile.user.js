@@ -1119,32 +1119,59 @@
     out.roundRaw = txt('roundId');
     out.dragonCard = cfg.sel.dragonCard ? parseCard(q(cfg.sel.dragonCard)) : null;
     out.tigerCard = cfg.sel.tigerCard ? parseCard(q(cfg.sel.tigerCard)) : null;
-    ['timer', 'balance', 'dragon', 'tiger'].forEach(function (k) { if (out[k] == null) { out.ok = false; out.err.push(k); } });
+    // When account ID has 0 points / no balance or balance is not yet parsed, default balance to 0 so card reading and live tracking continue uninterrupted
+    if (out.balance == null) {
+      out.balance = 0;
+    }
+    ['timer', 'dragon', 'tiger'].forEach(function (k) { if (out[k] == null) { out.ok = false; out.err.push(k); } });
     return out;
   }
 
   // ---------- bridge ----------
   function target() {
     if (rt.win && !rt.win.closed) return rt.win;
-    return ui.frame && ui.frame.contentWindow;
+    if (ui.frame && ui.frame.contentWindow) return ui.frame.contentWindow;
+    if (window.opener && !window.opener.closed) return window.opener;
+    return null;
   }
-  function send(msg) {
-    var t = target(), o = dashOrigin();
+  function isTrustedDashSource(src) {
+    if (!src) return false;
+    if (src === target()) return true;
+    if (ui.frame && ui.frame.contentWindow === src) return true;
+    if (rt.win && !rt.win.closed && rt.win === src) return true;
+    if (window.opener && !window.opener.closed && window.opener === src) return true;
+    return false;
+  }
+  function send(msg, preferredTarget) {
+    var t = preferredTarget || target(), o = dashOrigin();
     if (!t || !o) return false;
     msg.source = 'HBB';
     try { t.postMessage(msg, o); return true; } catch (e) { return false; }
   }
   window.addEventListener('message', function (ev) {
     var o = dashOrigin();
-    if (!o || ev.origin !== o || ev.source !== target()) return;
+    if (!o || ev.origin !== o || !isTrustedDashSource(ev.source)) return;
     var d = ev.data;
     if (!d || d.source !== 'HBB-DASH') return;
+    if (d.type === 'ping') {
+      var nowPing = Date.now();
+      send({
+        type: 'pong',
+        timestamp: nowPing,
+        pingTs: d.ts || nowPing,
+        roundId: rt.round.id,
+        balance: rt.last && rt.last.p ? rt.last.p.balance : 0,
+        msgs: rt.msgs
+      }, ev.source);
+      tick().catch(function () {});
+      return;
+    }
     if (d.type === 'settings') {
       cfg.settings = sanitizeSettings(d.payload, cfg.settings);
       save();
       log('Settings received');
       if (lastAutoSetupReport && !rt.reportSentToDash) {
-        if (send(lastAutoSetupReport)) rt.reportSentToDash = true;
+        if (send(lastAutoSetupReport, ev.source)) rt.reportSentToDash = true;
       }
     }
     else if (d.type === 'start') { if (!rt.killed) { rt.running = true; log('START from dashboard'); } else log('START ignored: killed'); }
@@ -1198,14 +1225,14 @@
       rt.round = {id: rid, bets: 0, spent: 0, own: {Dragon: 0, Tiger: 0, Tie: 0}, staleSig: prevRoundId !== null ? rawSig : null};
       rt.lastSide = null;
     }
-    var cardsFresh = !!(p.dragonCard && p.tigerCard);
-    if (cardsFresh && rt.round.staleSig && rawSig === rt.round.staleSig) {
-      cardsFresh = false;
-    } else if (cardsFresh && rt.round.staleSig && rawSig !== rt.round.staleSig) {
+    // Stale check across round transitions
+    var isStale = !!(rawSig && rt.round.staleSig && rawSig === rt.round.staleSig);
+    if (!isStale && rt.round.staleSig && (rawSig !== rt.round.staleSig || (!p.dragonCard && !p.tigerCard))) {
       rt.round.staleSig = null;
     }
-    var sendDragonCard = cardsFresh ? p.dragonCard : null;
-    var sendTigerCard = cardsFresh ? p.tigerCard : null;
+    // Transmit cards as soon as detected (even single card deal or when balance/points is 0)
+    var sendDragonCard = !isStale && p.dragonCard ? p.dragonCard : null;
+    var sendTigerCard = !isStale && p.tigerCard ? p.tigerCard : null;
     var sideRead = readSideBets({selectors: cfg.sideSel, payoutSelectors: cfg.sidePayoutSel}, document, window);
     rt.lastSide = sideRead;
     // daily loss
@@ -1215,9 +1242,9 @@
     }
     var loss = p.balance != null && day.start != null ? Math.max(0, day.start - p.balance) : 0;
     var S = cfg.settings;
-    rt.status = rt.killed ? 'KILLED' : !p.ok ? 'Selector error: ' + p.err.join(',') : rt.running ? (rt.dryRun ? 'Running (dry-run)' : 'LIVE running') : 'Stopped';
+    rt.status = rt.killed ? 'KILLED' : !p.ok ? 'Selector error: ' + p.err.join(',') : rt.running ? (rt.dryRun ? 'Running (dry-run)' : (p.balance <= 0 ? 'LIVE (0 Pts Observer)' : 'LIVE running')) : 'Stopped';
     var tot = p.ok ? {Dragon: p.dragon, Tiger: p.tiger, Tie: p.tie} : {Dragon: 0, Tiger: 0, Tie: 0};
-    rt.last = {p: p, loss: loss, cards: cardsFresh ? {dragon: sendDragonCard, tiger: sendTigerCard} : null};
+    rt.last = {p: p, loss: loss, cards: (sendDragonCard || sendTigerCard) ? {dragon: sendDragonCard, tiger: sendTigerCard} : null};
     var connOk = !!(dashOrigin() && target());
     var liveReport = buildLiveAutoSetupSummary(p, sideRead);
     send({
@@ -1428,7 +1455,7 @@
     $('mode').style.color = rt.dryRun ? '#34d399' : '#ef4444';
     var l = rt.last, p = l && l.p;
     var cards = l && l.cards;
-    var cardsText = cards && cards.dragon && cards.tiger
+    var cardsText = cards && (cards.dragon || cards.tiger)
       ? 'Dragon ' + fmtCard(cards.dragon) + ' vs Tiger ' + fmtCard(cards.tiger)
       : 'Cards: not visible';
     var sideInfo = rt.lastSide

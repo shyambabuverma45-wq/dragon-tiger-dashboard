@@ -322,6 +322,8 @@ export interface LiveConnectionState {
   messageCount: number;
   settingsSynced: boolean;
   autoSetupReport: AutoSetupReport | null;
+  lastPongAt?: number | null;
+  lastPingLatencyMs?: number | null;
 }
 
 export interface LiveWizardTelemetry {
