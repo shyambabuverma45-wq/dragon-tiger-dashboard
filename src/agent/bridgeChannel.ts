@@ -118,11 +118,15 @@ export class LocalAgentBridgeChannel {
   }
 }
 
-export function createSessionToken(origin: string): string {
+/**
+ * `loginSessionId` binds the token to one Setup Center login session (its DB row id,
+ * not the secret cookie), so logout / expiry invalidates the token immediately.
+ */
+export function createSessionToken(origin: string, loginSessionId?: string): string {
   const issuedAt = Date.now();
   const nonce = crypto.randomBytes(12).toString('hex');
   const body = Buffer.from(
-    JSON.stringify({origin, issuedAt, nonce}),
+    JSON.stringify({origin, issuedAt, nonce, sid: loginSessionId}),
     'utf8'
   ).toString('base64url');
   const sig = crypto
@@ -132,7 +136,8 @@ export function createSessionToken(origin: string): string {
   return `${body}.${sig}`;
 }
 
-export function verifySessionToken(token: string | undefined): boolean {
+/** With `expectedLoginSessionId`, the token must have been issued for that exact login session. */
+export function verifySessionToken(token: string | undefined, expectedLoginSessionId?: string): boolean {
   if (!token || typeof token !== 'string') return false;
   const parts = token.split('.');
   if (parts.length !== 2) return false;
@@ -150,8 +155,10 @@ export function verifySessionToken(token: string | undefined): boolean {
   try {
     const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as {
       issuedAt?: number;
+      sid?: string;
     };
     if (typeof parsed.issuedAt !== 'number') return false;
+    if (expectedLoginSessionId !== undefined && parsed.sid !== expectedLoginSessionId) return false;
     return Date.now() - parsed.issuedAt < 24 * 60 * 60 * 1000;
   } catch {
     return false;

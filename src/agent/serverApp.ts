@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import express, {type Express, type Request, type Response} from 'express';
+import express, {type Express, type NextFunction, type Request, type Response} from 'express';
 import {Server as SocketIOServer} from 'socket.io';
 import {
   getEncryptionKeyStatus,
@@ -246,7 +246,6 @@ export function createAgentExpressApp(opts?: {
   app.get('/api/healthz', sendHealthz);
 
   app.use('/api/setup', setup.router);
-  registerOpenClawRoutes(app, () => memory.getSnapshot(), orchestrator);
 
   const isAllowedExposureCorsOrigin = (rawOrigin: string | undefined): string => {
     if (!rawOrigin || rawOrigin.includes('*') || rawOrigin === 'null') return '';
@@ -284,6 +283,25 @@ export function createAgentExpressApp(opts?: {
     if (sess.user.role !== 'master_admin' && sess.user.role !== 'operator') return null;
     return sess;
   };
+
+  // Agent Bearer token must belong to the CURRENT Master Admin login session:
+  // logout, expiry, disabling the user or a role change all invalidate it at once.
+  const requireAgentAuth = (req: Request, res: Response, next: NextFunction) => {
+    const match = (req.get('authorization') || '').match(/^Bearer\s+(.+)$/i);
+    const sess = getSetupSession(req);
+    if (!match || !sess || sess.user.role !== 'master_admin' || !verifySessionToken(match[1], sess.sessionId)) {
+      res.status(401).json({
+        error: 'Unauthorized: agent token invalid/expired or your Setup Center login ended. Sign in again as Master Admin.',
+        code: 'AUTH_INVALID',
+      });
+      return;
+    }
+    next();
+  };
+
+  // OpenClaw: webhook stays HMAC-signed (no login); test-sync needs the Master Admin agent login.
+  app.post('/api/agent/openclaw/test-sync', requireAgentAuth);
+  registerOpenClawRoutes(app, () => memory.getSnapshot(), orchestrator);
 
   app.options('/api/exposure/live', (req, res) => {
     const allowedOrigin = isAllowedExposureCorsOrigin(req.get('origin'));
@@ -472,29 +490,20 @@ export function createAgentExpressApp(opts?: {
       });
       return;
     }
-    const token = createSessionToken(getRequestHostOrigin(req));
+    const token = createSessionToken(getRequestHostOrigin(req), sess.sessionId);
     res.json({
       token,
       algorithm: 'aes-256-gcm+hmac-sha256',
     });
   });
 
-  // Protect all remaining /api/agent/* endpoints with Bearer session token
+  // Protect all remaining /api/agent/* endpoints with a login-bound Bearer token
   app.use('/api/agent', (req, res, next) => {
     if (req.path === '/health' || req.path === '/session') {
       next();
       return;
     }
-    const auth = req.get('authorization') || '';
-    const match = auth.match(/^Bearer\s+(.+)$/i);
-    if (!match || !verifySessionToken(match[1])) {
-      res.status(401).json({
-        error: 'Unauthorized: invalid or expired agent session token.',
-        code: 'AUTH_INVALID',
-      });
-      return;
-    }
-    next();
+    requireAgentAuth(req, res, next);
   });
 
   app.get('/api/agent/bootstrap', (_req, res) => {

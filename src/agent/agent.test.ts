@@ -151,6 +151,11 @@ test('bridgeChannel encrypts/authenticates with AES-256-GCM + HMAC and blocks ta
   const token = createSessionToken('http://localhost:3000');
   assert.equal(verifySessionToken(token), true);
   assert.equal(verifySessionToken(`${token}x`), false);
+  // Login-session binding
+  const bound = createSessionToken('http://localhost:3000', 'login-42');
+  assert.equal(verifySessionToken(bound, 'login-42'), true);
+  assert.equal(verifySessionToken(bound, 'login-43'), false);
+  assert.equal(verifySessionToken(token, 'login-42'), false, 'unbound token must not pass a bound check');
 });
 
 test('toolEngine writes with pre-edit backup, patches, and rolls back cleanly', async () => {
@@ -312,7 +317,7 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
 
     // Authenticated bootstrap succeeds
     const bootRes = await fetch(`${base}/api/agent/bootstrap`, {
-      headers: {Authorization: `Bearer ${token}`},
+      headers: {Authorization: `Bearer ${token}`, Cookie: cookie},
     });
     assert.equal(bootRes.status, 200);
     const bootData = (await bootRes.json()) as {tools: unknown[]; bridgeChannel: {algorithm: string}};
@@ -322,7 +327,7 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
     // Export ZIP succeeds with PKZIP header
     const zipRes = await fetch(`${base}/api/agent/export-zip`, {
       method: 'POST',
-      headers: {Authorization: `Bearer ${token}`},
+      headers: {Authorization: `Bearer ${token}`, Cookie: cookie},
     });
     assert.equal(zipRes.status, 200);
     const arr = new Uint8Array(await zipRes.arrayBuffer());
@@ -331,14 +336,14 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
 
     // Cloud Workspace File Manager, Mobile Upload, Code Editor Save & Terminal
     const filesRes = await fetch(`${base}/api/agent/files?dir=src`, {
-      headers: {Authorization: `Bearer ${token}`},
+      headers: {Authorization: `Bearer ${token}`, Cookie: cookie},
     });
     assert.equal(filesRes.status, 200);
     const filesData = (await filesRes.json()) as {files: string[]};
     assert.ok(filesData.files.includes('src/ui/Sample.ts'));
 
     const readRes = await fetch(`${base}/api/agent/file?path=src/ui/Sample.ts`, {
-      headers: {Authorization: `Bearer ${token}`},
+      headers: {Authorization: `Bearer ${token}`, Cookie: cookie},
     });
     assert.equal(readRes.status, 200);
     const readData = (await readRes.json()) as {content: string};
@@ -348,6 +353,7 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
+        Cookie: cookie,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
@@ -366,6 +372,7 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
+        Cookie: cookie,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
@@ -381,6 +388,7 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
+        Cookie: cookie,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({command: 'node', args: ['--version']}),
@@ -404,6 +412,7 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
+        Cookie: cookie,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({prompt: '   '}),
@@ -414,6 +423,7 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
+        Cookie: cookie,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({prompt: 'Add real money deposit and multi-currency support'}),
@@ -430,6 +440,7 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
+        Cookie: cookie,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({prompt: 'Add real money withdraw button'}),
@@ -440,7 +451,7 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
 
     const taskGetRes = await fetch(
       `${base}/api/agent/tasks/${encodeURIComponent(taskStartData.taskId)}`,
-      {headers: {Authorization: `Bearer ${token}`}}
+      {headers: {Authorization: `Bearer ${token}`, Cookie: cookie}}
     );
     assert.equal(taskGetRes.status, 200);
     const taskGetData = (await taskGetRes.json()) as {task: {id: string}};
@@ -564,6 +575,8 @@ test('POST /api/agent/session requires a Setup Center Master Admin login (401 / 
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const prevEnv = process.env.NODE_ENV;
+  const prevGateway = process.env.OPENCLAW_GATEWAY_URL;
+  delete process.env.OPENCLAW_GATEWAY_URL; // test-sync must not call any real gateway
   try {
     const base = `http://127.0.0.1:${(server.address() as {port: number}).port}`;
     const session = (headers: Record<string, string> = {}) =>
@@ -593,7 +606,9 @@ test('POST /api/agent/session requires a Setup Center Master Admin login (401 / 
     const ok = await session({Cookie: admin.cookie});
     assert.equal(ok.status, 200);
     const {token} = (await ok.json()) as {token: string};
-    const boot = await fetch(`${base}/api/agent/bootstrap`, {headers: {Authorization: `Bearer ${token}`}});
+    const boot = await fetch(`${base}/api/agent/bootstrap`, {
+      headers: {Authorization: `Bearer ${token}`, Cookie: admin.cookie},
+    });
     assert.equal(boot.status, 200);
 
     // 3. Wrong roles (operator, auditor) -> 403, no token
@@ -617,16 +632,40 @@ test('POST /api/agent/session requires a Setup Center Master Admin login (401 / 
       assert.equal(body.token, undefined);
     }
 
-    // 4. After logout the old cookie no longer gets a token
+    // 4. Token is bound to its login session: no cookie, or another session's cookie -> 401
+    const agentGet = (bearer: string, cookie?: string) =>
+      fetch(`${base}/api/agent/bootstrap`, {
+        headers: {Authorization: `Bearer ${bearer}`, ...(cookie ? {Cookie: cookie} : {})},
+      });
+    assert.equal((await agentGet(token)).status, 401, 'token without login cookie');
+    const admin2 = await setupAuth(base, '/api/setup/auth/login', 'master_house', 'StrongHouse!Password99');
+    assert.equal((await agentGet(token, admin2.cookie)).status, 401, 'token from another session');
+
+    // 5. /api/agent/openclaw/test-sync needs the Master Admin agent login
+    const testSync = (headers: Record<string, string>) =>
+      fetch(`${base}/api/agent/openclaw/test-sync`, {method: 'POST', headers});
+    assert.equal((await testSync({})).status, 401, 'test-sync without login');
+    assert.equal((await testSync({Cookie: admin.cookie})).status, 401, 'test-sync with cookie but no token');
+    // Auth passes -> reaches the handler (400 because no gateway is configured in tests, never 401)
+    assert.equal((await testSync({Authorization: `Bearer ${token}`, Cookie: admin.cookie})).status, 400);
+
+    // 6. Logout: the OLD token stops working immediately, and the cookie gets no new token
     const logout = await fetch(`${base}/api/setup/auth/logout`, {
       method: 'POST',
       headers: {'X-Requested-With': 'dt-setup-spa', 'X-CSRF-Token': admin.csrf, Cookie: admin.cookie},
     });
     assert.equal(logout.status, 200);
+    assert.equal((await agentGet(token, admin.cookie)).status, 401, 'old token after logout');
+    assert.equal((await testSync({Authorization: `Bearer ${token}`, Cookie: admin.cookie})).status, 401);
     assert.equal((await session({Cookie: admin.cookie})).status, 401);
+    // The other, still-active session is unaffected
+    const tok2 = ((await (await session({Cookie: admin2.cookie})).json()) as {token: string}).token;
+    assert.equal((await agentGet(tok2, admin2.cookie)).status, 200);
   } finally {
     if (prevEnv === undefined) delete process.env.NODE_ENV;
     else process.env.NODE_ENV = prevEnv;
+    if (prevGateway === undefined) delete process.env.OPENCLAW_GATEWAY_URL;
+    else process.env.OPENCLAW_GATEWAY_URL = prevGateway;
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
@@ -1017,6 +1056,7 @@ test('Background task preserves completed tools on summary 503 failure and retry
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
+        Cookie: cookie,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({prompt: 'Create src/ui/RecoveredFile.ts cleanly'}),
@@ -1068,6 +1108,7 @@ test('Background task preserves completed tools on summary 503 failure and retry
           method: 'POST',
           headers: {
             Authorization: `Bearer ${token}`,
+        Cookie: cookie,
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({stream: false}),
