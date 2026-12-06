@@ -19,7 +19,7 @@ import {
   validateExternalUrl,
 } from './crypto.ts';
 import {SetupDatabase} from './database.ts';
-import {capBetByLimit, computeCappedStrategyDecision, SetupBotController} from './runner.ts';
+import {buildBetBody, capBetByLimit, computeCappedStrategyDecision, SetupBotController} from './runner.ts';
 import {applyDriverMigrations, ensureAppSecret, MysqlSqlDriver} from './sqlDriver.ts';
 import type {SetupBootstrapState} from './types.ts';
 
@@ -53,6 +53,7 @@ async function startMockHouseSite(opts?: {
   let timer = opts?.initialTimer ?? 14;
   let dragonTotal = 1200;
   let tigerTotal = 600;
+  let balance = 15000;
   const expectedToken = 'cust-token-xyz';
 
   const server = http.createServer((req, res) => {
@@ -73,6 +74,7 @@ async function startMockHouseSite(opts?: {
           res.end(JSON.stringify({error: 'Unauthorized'}));
           return;
         }
+        balance -= Number((JSON.parse(body || '{}') as {amount?: number}).amount ?? 0);
         res.writeHead(200, {'Content-Type': 'application/json'});
         res.end(JSON.stringify({accepted: true, received: body}));
       });
@@ -110,7 +112,7 @@ async function startMockHouseSite(opts?: {
           dragonTotal,
           tigerTotal,
           tieTotal: 50,
-          balance: 15000,
+          balance,
         })
       );
       return;
@@ -251,13 +253,20 @@ test('server bot bets the LOWEST side and enforces step, round cap, min balance 
   const site: {roundId: string; timer: number; d: number; t: number; balance: number | null} = {
     roundId: 'R1', timer: 2, d: 5000, t: 4650, balance: 10000,
   };
-  const bets: Array<{side: string; amount: number}> = [];
+  const bets: Array<{side: string; amount: number; stake?: number}> = [];
+  let acceptBets = true;
+  let betStatus = 200;
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => (body += c));
     req.on('end', () => {
-      if (req.method === 'POST') bets.push(JSON.parse(body));
-      res.writeHead(200, {'Content-Type': 'application/json'});
+      if (req.method === 'POST') {
+        const bet = JSON.parse(body);
+        bets.push(bet);
+        if (acceptBets && site.balance !== null) site.balance -= bet.amount ?? bet.stake;
+        res.statusCode = betStatus;
+      }
+      res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify(site));
     });
   });
@@ -315,7 +324,44 @@ test('server bot bets the LOWEST side and enforces step, round cap, min balance 
   db.saveSettingsBundle('t', {settings: {maxDailyLoss: 1_000_000}});
   strip.running = true;
   assert.deepEqual(await tick({roundId: 'R5', balance: 750}), ['Dragon:200']);
+  assert.equal(strip.running, true, 'confirmed bets keep the bot running');
+
+  // Custom API format
+  const cur2 = db.getDiscovery();
+  db.saveDiscovery('t', {
+    fieldMapping: {...cur2.fieldMapping, betTemplate: '{"sel":"{{side:D|T|X}}","stake":{{amount}},"mid":"{{roundId}}","game":"dt"}'},
+  });
+  await tick({roundId: 'R6', balance: 750});
+  assert.deepEqual(bets, [{sel: 'D', stake: 200, mid: 'R6', game: 'dt'}]);
+
+  // HTTP 200 but the bet was not taken, then an HTTP error: both stop the bot
+  acceptBets = false;
+  assert.equal((await tick({roundId: 'R7', balance: 750})).length, 1);
+  assert.equal(strip.running, false);
+  assert.match(strip.lastError, /balance did not drop/);
+  strip.running = true;
+  betStatus = 500;
+  assert.equal((await tick({roundId: 'R8'})).length, 1);
+  assert.equal(strip.running, false);
+  assert.match(strip.lastError, /HTTP 500/);
   bot.dispose();
+});
+
+test('bet body template fills site codes and refuses anything that could bypass limits', () => {
+  const bet = {side: 'Tie' as const, amount: 50, roundId: 'a"b'};
+  const build = (betTemplate: string) => buildBetBody({betTemplate}, bet);
+  assert.deepEqual(buildBetBody({}, bet), {ok: true, body: '{"side":"Tie","amount":50,"roundId":"a\\"b"}'});
+  assert.deepEqual(build('{"s":{{side:1|2|3}},"a":"{{amount}}","r":"{{roundId}}"}'), {ok: true, body: '{"s":3,"a":"50","r":"a\\"b"}'});
+  for (const bad of [
+    '{"s":"{{side}}","a":5000}',
+    '{"s":"{{side}}","a":{{amount}}00}',
+    '{"s":"{{side}}","a":9{{amount}}}',
+    '{"s":"D","a":{{amount}}}',
+    '{"s":"{{side:D|T}}","a":{{amount}}}',
+    '{"s":"{{side}}","a":{{amount}}',
+  ]) {
+    assert.equal(build(bad).ok, false, bad);
+  }
 });
 
 test('SSRF validator blocks loopback/private metadata URLs by default', () => {

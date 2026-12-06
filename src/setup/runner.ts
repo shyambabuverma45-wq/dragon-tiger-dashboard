@@ -17,6 +17,7 @@ import {
   verifyEndpointsReadOnly,
 } from './discovery.ts';
 import type {
+  ApiDiscoveryState,
   BetLimitPreset,
   DeploymentHealthCheckItem,
   LiveStatusStripState,
@@ -41,6 +42,47 @@ export function capBetByLimit(
     return Math.max(0, Math.min(rawAmount, tieCap));
   }
   return Math.max(0, Math.min(rawAmount, betLimit));
+}
+
+/**
+ * JSON body for the bet POST. With a template, {{amount}}, {{roundId}} and {{side}} are filled in;
+ * {{side:D|T|X}} sends the site's own codes for Dragon|Tiger|Tie.
+ */
+export function buildBetBody(
+  mapping: Partial<ApiDiscoveryState['fieldMapping']>,
+  bet: {side: 'Dragon' | 'Tiger' | 'Tie'; amount: number; roundId: string}
+): {ok: true; body: string} | {ok: false; error: string} {
+  const template = typeof mapping.betTemplate === 'string' ? mapping.betTemplate.trim() : '';
+  if (!template) {
+    return {
+      ok: true,
+      body: JSON.stringify({
+        [mapping.betSide || 'side']: bet.side,
+        [mapping.betAmount || 'amount']: bet.amount,
+        roundId: bet.roundId,
+      }),
+    };
+  }
+  // A fixed or scaled amount (e.g. {{amount}}00) would bypass every bet limit.
+  if (!template.includes('{{amount}}') || /[\d.eE-]\{\{amount\}\}|\{\{amount\}\}[\d.eE]/.test(template)) {
+    return {ok: false, error: 'Bet body template must contain {{amount}} on its own (no digits attached).'};
+  }
+  if (!/\{\{side(:[^|{}]+\|[^|{}]+\|[^|{}]+)?\}\}/.test(template)) {
+    return {ok: false, error: 'Bet body template must contain {{side}} or {{side:DRAGON|TIGER|TIE}}.'};
+  }
+  const sideIndex = ['Dragon', 'Tiger', 'Tie'].indexOf(bet.side);
+  const escape = (v: string) => JSON.stringify(v).slice(1, -1);
+  const body = template
+    .replace(/\{\{side(?::([^|{}]+\|[^|{}]+\|[^|{}]+))?\}\}/g, (_m, codes?: string) =>
+      codes ? codes.split('|')[sideIndex].trim() : bet.side
+    )
+    .replace(/\{\{amount\}\}/g, () => String(bet.amount))
+    .replace(/\{\{roundId\}\}/g, () => escape(bet.roundId));
+  try {
+    return {ok: true, body: JSON.stringify(JSON.parse(body))};
+  } catch {
+    return {ok: false, error: 'Bet body template is not valid JSON after filling in the values.'};
+  }
 }
 
 export function computeCappedStrategyDecision(input: {
@@ -1113,8 +1155,19 @@ export class SetupBotController {
     }
 
     const roundId = this.liveStrip.roundId || 'test-round';
+    const discovery = this.db.getDiscovery();
+    const payload = buildBetBody(discovery.fieldMapping, {side: input.side, amount: capped, roundId});
+    if (!payload.ok) {
+      return {
+        ok: false,
+        dryRun: this.liveStrip.dryRun,
+        cappedAmount: capped,
+        serverResponse: '',
+        error: payload.error,
+      };
+    }
     if (this.liveStrip.dryRun) {
-      const msg = `DRY RUN: Simulated ${input.side} entry of ${capped} for round ${roundId} (not sent to external site).`;
+      const msg = `DRY RUN: Simulated ${input.side} entry of ${capped} for round ${roundId} (not sent to external site). Body: ${payload.body}`;
       this.db.recordBotEntry({
         roundId,
         side: input.side,
@@ -1127,7 +1180,6 @@ export class SetupBotController {
       return {ok: true, dryRun: true, cappedAmount: capped, serverResponse: msg};
     }
 
-    const discovery = this.db.getDiscovery();
     const secrets = this.db.getConnectionSecrets();
     if (!discovery.endpoints.betUrl) {
       return {
@@ -1151,12 +1203,6 @@ export class SetupBotController {
       };
     }
 
-    const payload = {
-      [discovery.fieldMapping.betSide || 'side']: input.side,
-      [discovery.fieldMapping.betAmount || 'amount']: capped,
-      roundId,
-    };
-
     const headers: Record<string, string> = {'Content-Type': 'application/json'};
     if (secrets.apiKey) {
       headers['X-API-Key'] = secrets.apiKey;
@@ -1174,7 +1220,7 @@ export class SetupBotController {
       const res = await fetch(valid.url.toString(), {
         method: 'POST',
         headers,
-        body: JSON.stringify(payload),
+        body: payload.body,
         signal: controller.signal,
       });
       const responseText = (await res.text()).slice(0, 800);
@@ -1411,16 +1457,22 @@ export class SetupBotController {
   private startPollingLoop(): void {
     if (this.pollTimer) clearInterval(this.pollTimer);
     this.pollTimer = setInterval(() => {
-      // A poll can take up to ~5s; don't stack overlapping ticks every second.
-      if (this.tickInFlight) return;
-      this.tickInFlight = true;
-      void this.tickBotLoop().finally(() => {
-        this.tickInFlight = false;
-      });
+      void this.tickBotLoop();
     }, 1000);
   }
 
   async tickBotLoop(): Promise<void> {
+    // A tick (poll + bet + confirmation) can take several seconds; never run two at once.
+    if (this.tickInFlight) return;
+    this.tickInFlight = true;
+    try {
+      await this.runTick();
+    } finally {
+      this.tickInFlight = false;
+    }
+  }
+
+  private async runTick(): Promise<void> {
     if (!this.liveStrip.running || this.liveStrip.killed) return;
 
     const discovery = this.db.getDiscovery();
@@ -1523,7 +1575,27 @@ export class SetupBotController {
         if (this.roundEntries.size > 50) {
           this.roundEntries.delete(this.roundEntries.keys().next().value!);
         }
-        await this.sendTestEntry('bot', {side: decision.side, amount, confirmed: true});
+        const entry = await this.sendTestEntry('bot', {side: decision.side, amount, confirmed: true});
+        if (!entry.dryRun) {
+          let problem = entry.ok ? '' : `LIVE bet failed (${entry.error}).`;
+          if (entry.ok) {
+            // Sites may answer 200 for a rejected bet, so trust only the balance (same rule as the userscript).
+            await new Promise((resolve) => setTimeout(resolve, 900));
+            const after = await pollLiveSnapshotOnce(discovery, {
+              allowLoopback: this.allowLoopbackForTest,
+              secrets,
+              siteAuthToken: this.siteAuthToken,
+              siteCookie: this.siteCookie,
+            });
+            if (after.balance === null || snap.balance! - after.balance < entry.cappedAmount * 0.99) {
+              problem = 'LIVE bet not confirmed: balance did not drop.';
+            }
+          }
+          if (problem && this.liveStrip.running) {
+            this.stopBot('system', problem);
+            this.liveStrip.lastError = `${problem} Bot stopped — check the site before restarting.`;
+          }
+        }
       }
     }
 

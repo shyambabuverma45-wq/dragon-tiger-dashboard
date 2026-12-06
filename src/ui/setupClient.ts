@@ -259,7 +259,7 @@ export class SetupClient {
 
   saveDiscoveryMapping(input: {
     endpoints: Partial<DiscoveryEndpoints>;
-    fieldMapping: Partial<DiscoveryFieldMapping>;
+    fieldMapping: Partial<DiscoveryFieldMapping> & {betTemplate?: string};
     verifyAfterSave?: boolean;
   }): Promise<SetupBootstrapState> {
     return this.request('/discovery/mapping', {method: 'POST', body: input});
