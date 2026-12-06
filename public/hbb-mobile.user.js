@@ -1263,7 +1263,7 @@
         if (/^(b\d+|l\d+|back\d*|lay\d*|odds|rate|payout|price|multi|ratio)$/.test(rkl)) {
           acc.hasOddsKey = true;
           if (rNum >= 1 && rNum <= 100 && acc.detectedOdds[runnerSide] == null) acc.detectedOdds[runnerSide] = rNum;
-        } else if (/^(total|stake|totalstake|pool|exposure|betamt|amount|volume|liability|netexposure|netstake)$/.test(rkl)) {
+        } else if (/^(total|stake|totalstake|pool|exposure|betamt|amount|volume|liability|netexposure|netstake|totalexposure|marketexposure)$/.test(rkl)) {
           if (runnerSide === 'Dragon' && acc.dragonTotal == null) acc.dragonTotal = rNum;
           else if (runnerSide === 'Tiger' && acc.tigerTotal == null) acc.tigerTotal = rNum;
           else if (runnerSide === 'Tie' && acc.tieTotal == null) acc.tieTotal = rNum;
@@ -1277,7 +1277,7 @@
       var kl = k.toLowerCase();
       var isOddsKey = /odds|payout|rate|ratio|multi|^b\d+$|^l\d+$|^back|^lay/.test(kl);
       if (isOddsKey) acc.hasOddsKey = true;
-      var isPoolKey = /total|stake|pool|exposure|betamt|amount|volume|liability/.test(kl) && !isOddsKey;
+      var isPoolKey = /total|stake|pool|exposure|betamt|amount|volume|liability|totalexposure|marketexposure/.test(kl) && !isOddsKey;
       var num = (typeof v === 'number' && isFinite(v) && v >= 0) ? v : (typeof v === 'string' && isNumText(v) ? parseNum(v) : null);
 
       if (num != null) {
