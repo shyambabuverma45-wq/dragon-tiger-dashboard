@@ -28,7 +28,8 @@ function escapeHtml(text: string): string {
 export function createLiveBridgePanel(
   container: HTMLElement,
   engine: DragonTigerEngine,
-  onSetDryRunGuard: (enabled: boolean) => void
+  onSetDryRunGuard: (enabled: boolean) => void,
+  onUserLiveCommand?: (type: 'start' | 'stop') => void
 ): LiveBridgeController {
   container.innerHTML = `
     <div class="panel-head">
@@ -160,6 +161,7 @@ export function createLiveBridgePanel(
   });
 
   q('cmdStart').addEventListener('click', () => {
+    onUserLiveCommand?.('start');
     const sent = engine.sendLiveCommand('start');
     showMsg(
       sent ? 'Sent START command.' : 'No connected userscript window yet.',
@@ -167,6 +169,8 @@ export function createLiveBridgePanel(
     );
   });
   q('cmdStop').addEventListener('click', () => {
+    // Note the user's intent even if no window is connected yet, so the supervisor never auto-resumes.
+    onUserLiveCommand?.('stop');
     const sent = engine.sendLiveCommand('stop');
     showMsg(
       sent ? 'Sent STOP command.' : 'No connected userscript window yet.',
