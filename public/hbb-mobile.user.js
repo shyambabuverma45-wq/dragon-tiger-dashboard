@@ -1168,6 +1168,27 @@
     return out;
   }
 
+  function parseNetworkJson(raw) {
+    if (raw && typeof raw === 'object') return raw;
+    if (typeof raw !== 'string') return null;
+    var s = raw.trim();
+    if (!s || s.length > 200000) return null;
+    // Handle Socket.IO / Engine.IO text frames like 42["event",{...}] or 451-["event",{...}]
+    if (/^\d+(?:-\d*)?\[/.test(s)) {
+      s = s.replace(/^\d+(?:-\d*)?/, '');
+    }
+    if (s[0] !== '{' && s[0] !== '[') return null;
+    try {
+      var parsed = JSON.parse(s);
+      if (Array.isArray(parsed) && parsed.length >= 2 && typeof parsed[0] === 'string' && parsed[1] && typeof parsed[1] === 'object') {
+        return parsed[1];
+      }
+      return parsed;
+    } catch (e) {
+      return null;
+    }
+  }
+
   function extractExposureFromPayload(payload, depth, acc) {
     if (!acc) {
       acc = {
@@ -1189,12 +1210,37 @@
       return acc;
     }
     var keys = Object.keys(payload);
+    // Support exchange runner objects such as {nat: 'Dragon', b1: '1.95', stake: 42000}
+    var runnerRaw = payload.nat || payload.runnerName || payload.side || payload.selectionName || payload.name || '';
+    var runnerSide = typeof runnerRaw === 'string' ? (
+      /^\s*dragon\s*$/i.test(runnerRaw) ? 'Dragon' :
+      /^\s*tiger\s*$/i.test(runnerRaw) ? 'Tiger' :
+      /^\s*tie\s*$/i.test(runnerRaw) ? 'Tie' : ''
+    ) : '';
+    if (runnerSide) {
+      for (var ri = 0; ri < keys.length; ri++) {
+        var rk = keys[ri];
+        if (rk === '__proto__' || rk === 'constructor' || rk === 'prototype') continue;
+        var rkl = rk.toLowerCase();
+        var rv = payload[rk];
+        var rNum = (typeof rv === 'number' && isFinite(rv) && rv >= 0) ? rv : (typeof rv === 'string' && isNumText(rv) ? parseNum(rv) : null);
+        if (rNum == null) continue;
+        if (/^(b\d+|l\d+|back\d*|lay\d*|odds|rate|payout|price|multi|ratio)$/.test(rkl)) {
+          acc.hasOddsKey = true;
+          if (rNum >= 1 && rNum <= 100 && acc.detectedOdds[runnerSide] == null) acc.detectedOdds[runnerSide] = rNum;
+        } else if (/^(total|stake|totalstake|pool|exposure|betamt|amount|volume|liability|netexposure|netstake)$/.test(rkl)) {
+          if (runnerSide === 'Dragon' && acc.dragonTotal == null) acc.dragonTotal = rNum;
+          else if (runnerSide === 'Tiger' && acc.tigerTotal == null) acc.tigerTotal = rNum;
+          else if (runnerSide === 'Tie' && acc.tieTotal == null) acc.tieTotal = rNum;
+        }
+      }
+    }
     for (var i = 0; i < keys.length; i++) {
       var k = keys[i];
       if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
       var v = payload[k];
       var kl = k.toLowerCase();
-      var isOddsKey = /odds|payout|rate|ratio|multi/.test(kl);
+      var isOddsKey = /odds|payout|rate|ratio|multi|^b\d+$|^l\d+$|^back|^lay/.test(kl);
       if (isOddsKey) acc.hasOddsKey = true;
       var isPoolKey = /total|stake|pool|exposure|betamt|amount|volume|liability/.test(kl) && !isOddsKey;
       var num = (typeof v === 'number' && isFinite(v) && v >= 0) ? v : (typeof v === 'string' && isNumText(v) ? parseNum(v) : null);
@@ -1206,17 +1252,17 @@
         else if (isOddsKey && /dragon/.test(kl) && num >= 1 && num <= 100 && acc.detectedOdds.Dragon == null) acc.detectedOdds.Dragon = num;
         else if (isOddsKey && /tiger/.test(kl) && num >= 1 && num <= 100 && acc.detectedOdds.Tiger == null) acc.detectedOdds.Tiger = num;
         else if (isOddsKey && /tie/.test(kl) && !/suited/.test(kl) && num >= 1 && num <= 100 && acc.detectedOdds.Tie == null) acc.detectedOdds.Tie = num;
-        else if (/^(timer|countdown|secondsleft|timeleft|time_remaining|remaintime)$/.test(kl) && acc.timer == null) acc.timer = Math.max(0, Math.floor(num));
+        else if (/^(timer|countdown|secondsleft|timeleft|time_remaining|remaintime|autotime)$/.test(kl) && acc.timer == null) acc.timer = Math.max(0, Math.floor(num));
         else if (/^(balance|walletbalance|availablebalance|credits|funds)$/.test(kl) && acc.balance == null) acc.balance = num;
       }
       if ((typeof v === 'string' || typeof v === 'number') && /^(roundid|round_id|mid|marketid|gameid|period|issue|drawid)$/.test(kl) && acc.roundId == null) {
         var rStr = String(v).trim();
         if (rStr) acc.roundId = rStr.slice(0, 40);
       }
-      if (typeof v === 'string' && /dragon.*card|dcard/.test(kl) && acc.dragonCard == null) {
+      if (typeof v === 'string' && /dragon.*card|dcard|^c1$/.test(kl) && acc.dragonCard == null) {
         var dc = parseCardText(v); if (dc && dc.rank != null) acc.dragonCard = dc;
       }
-      if (typeof v === 'string' && /tiger.*card|tcard/.test(kl) && acc.tigerCard == null) {
+      if (typeof v === 'string' && /tiger.*card|tcard|^c2$/.test(kl) && acc.tigerCard == null) {
         var tc = parseCardText(v); if (tc && tc.rank != null) acc.tigerCard = tc;
       }
       if (v && typeof v === 'object') {
@@ -1274,6 +1320,7 @@
     readSideBets: readSideBets,
     autoDetect: autoDetect,
     detectPageOddsOnly: detectPageOddsOnly,
+    parseNetworkJson: parseNetworkJson,
     extractExposureFromPayload: extractExposureFromPayload,
     findLoginForm: findLoginForm,
     cssPath: cssPath
@@ -1289,11 +1336,15 @@
   var SIDE_SPECS = createSideBetSelectorConfig().concat(createExtendedSideBetSelectorConfig());
   // The dashboard Auto Setup Wizard rewrites the next line with your site and dashboard address.
   var PRESET = {dashboardUrl: '', autoSetup: false}; // __HBB_PRESET__
-  var cfg = {dashboardUrl: PRESET.dashboardUrl, exposureApiUrl: '', sel: {}, bet: {}, sideSel: {}, sidePayoutSel: {}, chips: '', settings: DEFAULT_SETTINGS, login: {enabled: false, user: '', pass: ''}};
+  var cfg = {dashboardUrl: PRESET.dashboardUrl, presetDashboardUrl: PRESET.dashboardUrl, exposureApiUrl: '', sel: {}, bet: {}, sideSel: {}, sidePayoutSel: {}, chips: '', settings: DEFAULT_SETTINGS, login: {enabled: false, user: '', pass: ''}};
   try {
     var saved = JSON.parse(store(true) || 'null');
     if (saved && typeof saved === 'object') {
-      cfg.dashboardUrl = String(saved.dashboardUrl || PRESET.dashboardUrl || '');
+      var presetChanged = Boolean(PRESET.dashboardUrl && saved.presetDashboardUrl !== PRESET.dashboardUrl);
+      cfg.dashboardUrl = presetChanged
+        ? String(PRESET.dashboardUrl)
+        : String(saved.dashboardUrl || PRESET.dashboardUrl || '');
+      cfg.presetDashboardUrl = String(PRESET.dashboardUrl || saved.presetDashboardUrl || '');
       cfg.exposureApiUrl = String(saved.exposureApiUrl || '');
       if (saved.login && typeof saved.login === 'object') {
         cfg.login = {enabled: saved.login.enabled === true, user: String(saved.login.user || '').slice(0, 120), pass: String(saved.login.pass || '').slice(0, 200)};
@@ -1311,7 +1362,7 @@
   var rt = {running: false, dryRun: true, killed: false, status: 'Stopped', msgs: 0, lastTimer: null, roundId: 1,
     round: {id: null, bets: 0, spent: 0, own: {Dragon: 0, Tiger: 0, Tie: 0}, staleSig: null},
     last: null, lastSide: null, busy: false, win: null, pick: null, log: [],
-    netFeed: null, emitterFeed: null,
+    netFeed: null, netProbes: [], emitterFeed: null,
     simRound: {id: 1, timer: 15, dragon: 4200, tiger: 6800, tie: 300}};
   var day = (function () {
     var k = new Date().toDateString(), d = null;
@@ -1321,6 +1372,13 @@
 
   function log(m) { rt.log.unshift(new Date().toTimeString().slice(0, 8) + ' ' + m); rt.log.length = Math.min(rt.log.length, 40); }
   function dashOrigin() { try { return new URL(cfg.dashboardUrl).origin; } catch (e) { return ''; } }
+  function dashFrameUrl() {
+    try {
+      var u = new URL(cfg.dashboardUrl);
+      if (!u.searchParams.get('tab')) u.searchParams.set('tab', 'live');
+      return u.toString();
+    } catch (e) { return ''; }
+  }
   function getAccessibleDocs() {
     var docs = [document];
     try {
@@ -1328,6 +1386,8 @@
       for (var i = 0; i < frames.length; i++) {
         if (ui.host && ui.host.contains(frames[i])) continue;
         try {
+          var fw = frames[i].contentWindow;
+          if (fw) installPassiveObserverOnWindow(fw);
           var d = frames[i].contentDocument;
           if (d && d.body) docs.push(d);
         } catch (e) {}
@@ -1369,24 +1429,50 @@
     }
   };
 
-  function recordNetworkPayload(raw) {
+  function safeProbeUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return '';
     try {
-      var obj = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      var u = new URL(rawUrl, location.href);
+      return u.origin + u.pathname;
+    } catch (e) {
+      return String(rawUrl).split('?')[0].slice(0, 80);
+    }
+  }
+
+  function addNetProbe(kind, rawUrl, ext) {
+    var mode = ext.hasTotals ? 'TOTALS_FOUND' : (ext.hasOddsOnly ? 'ODDS_ONLY' : 'META_ONLY');
+    var src = safeProbeUrl(rawUrl) || kind;
+    var summary = mode === 'TOTALS_FOUND'
+      ? ('D=' + ext.dragonTotal + ', T=' + ext.tigerTotal)
+      : (mode === 'ODDS_ONLY' ? 'Odds only (no pool totals)' : ('timer=' + ext.timer));
+    var entry = kind + ' ' + src + ' -> ' + summary;
+    rt.netProbes = rt.netProbes.filter(function (x) { return x !== entry; });
+    rt.netProbes.unshift(entry);
+    if (rt.netProbes.length > 5) rt.netProbes.length = 5;
+  }
+
+  function recordNetworkPayload(raw, kind, rawUrl) {
+    try {
+      var obj = parseNetworkJson(raw);
       if (!obj || typeof obj !== 'object') return;
+      if (obj.source === 'HBB' || obj.source === 'HBB-DASH') return;
       var ext = extractExposureFromPayload(obj);
       if (ext.hasTotals || ext.hasOddsOnly || ext.timer != null || ext.dragonCard || ext.tigerCard) {
         rt.netFeed = Object.assign({ts: Date.now()}, ext);
+        addNetProbe(kind || 'NET', rawUrl || '', ext);
       }
     } catch (e) {}
   }
 
-  // Strictly passive, read-only observer for fetch & WebSocket JSON messages
-  (function installPassiveObserver() {
+  // Strictly passive, read-only observer for fetch, XHR, WebSocket/Socket.IO, postMessage & same-origin iframes
+  function installPassiveObserverOnWindow(win) {
+    if (!win || win.__HBB_NET_HOOKED__) return;
     try {
-      if (typeof window.fetch === 'function' && !window.__HBB_FETCH_HOOK__) {
-        window.__HBB_FETCH_HOOK__ = true;
-        var origFetch = window.fetch;
-        window.fetch = function () {
+      win.__HBB_NET_HOOKED__ = true;
+      if (typeof win.fetch === 'function') {
+        var origFetch = win.fetch;
+        win.fetch = function () {
+          var reqUrl = typeof arguments[0] === 'string' ? arguments[0] : (arguments[0] && arguments[0].url) || '';
           var p = origFetch.apply(this, arguments);
           try {
             p.then(function (res) {
@@ -1395,7 +1481,7 @@
                   var ct = (res.headers && res.headers.get && res.headers.get('content-type')) || '';
                   if (/json|text/i.test(ct)) {
                     res.clone().text().then(function (txt) {
-                      if (txt && txt.length < 200000 && (txt[0] === '{' || txt[0] === '[')) recordNetworkPayload(txt);
+                      if (txt && txt.length < 200000) recordNetworkPayload(txt, 'FETCH', res.url || reqUrl);
                     }).catch(function () {});
                   }
                 }
@@ -1405,22 +1491,61 @@
           return p;
         };
       }
-      if (typeof window.WebSocket === 'function' && window.WebSocket.prototype && !window.__HBB_WS_HOOK__) {
-        window.__HBB_WS_HOOK__ = true;
-        var OrigWS = window.WebSocket;
-        window.WebSocket = function (url, protocols) {
+      if (typeof win.XMLHttpRequest === 'function' && win.XMLHttpRequest.prototype) {
+        var origOpen = win.XMLHttpRequest.prototype.open;
+        var origSend = win.XMLHttpRequest.prototype.send;
+        win.XMLHttpRequest.prototype.open = function (method, url) {
+          this.__hbbUrl = url || '';
+          return origOpen.apply(this, arguments);
+        };
+        win.XMLHttpRequest.prototype.send = function () {
+          try {
+            var xhr = this;
+            xhr.addEventListener('load', function () {
+              try {
+                if (xhr.status >= 200 && xhr.status < 300) {
+                  if (!xhr.responseType || xhr.responseType === 'text') {
+                    if (typeof xhr.responseText === 'string' && xhr.responseText.length < 200000) {
+                      recordNetworkPayload(xhr.responseText, 'XHR', xhr.responseURL || xhr.__hbbUrl);
+                    }
+                  } else if (xhr.responseType === 'json' && xhr.response) {
+                    recordNetworkPayload(xhr.response, 'XHR', xhr.responseURL || xhr.__hbbUrl);
+                  }
+                }
+              } catch (e) {}
+            });
+          } catch (e) {}
+          return origSend.apply(this, arguments);
+        };
+      }
+      if (typeof win.WebSocket === 'function' && win.WebSocket.prototype) {
+        var OrigWS = win.WebSocket;
+        win.WebSocket = function (url, protocols) {
           var ws = protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
           try {
             ws.addEventListener('message', function (ev) {
-              if (ev && typeof ev.data === 'string' && ev.data.length < 200000) recordNetworkPayload(ev.data);
+              if (ev && typeof ev.data === 'string' && ev.data.length < 200000) {
+                recordNetworkPayload(ev.data, 'WS', typeof url === 'string' ? url : '');
+              }
             });
           } catch (e) {}
           return ws;
         };
-        window.WebSocket.prototype = OrigWS.prototype;
+        win.WebSocket.prototype = OrigWS.prototype;
+      }
+      if (typeof win.addEventListener === 'function') {
+        win.addEventListener('message', function (ev) {
+          try {
+            if (!ev || ev.origin === dashOrigin()) return;
+            if (ev.data && (typeof ev.data === 'object' || typeof ev.data === 'string')) {
+              recordNetworkPayload(ev.data, 'MSG', ev.origin || '');
+            }
+          } catch (e) {}
+        });
       }
     } catch (e) {}
-  })();
+  }
+  installPassiveObserverOnWindow(window);
 
   function isValidExposureUrl(u) {
     if (!u || typeof u !== 'string') return false;
@@ -1828,6 +1953,7 @@
     var el = ui.p.set, h = '<div class="card"><b>Auto Setup</b><br>Open the game table page, then tap the button. It finds timer, balance, Dragon/Tiger/Tie totals, side bets, bet buttons and cards. If this customer page only shows Odds (no total stakes), connect backend <b>HBBEmitter</b> or an <b>Exposure API URL</b> below; Dry-Run stays ON until totals exist.</div>' +
       '<button class="b go" data-a="auto" style="width:100%">Auto Setup (detect everything)</button><div class="card mono" data-k="autoRep">Not run yet.</div>' +
       '<div class="card" data-k="missingPicks"></div>' +
+      '<div class="card mono" data-k="netProbe">Network Probe (Fetch/XHR/WS/Iframe): listening...</div>' +
       '<label>Dashboard URL (https, your deployed HBB app)</label><input data-f="dashboardUrl" inputmode="url" placeholder="https://your-dashboard.example/">' +
       '<label>Exposure API URL (optional, read-only GET JSON for Dragon/Tiger totals)</label><input data-f="exposureApiUrl" inputmode="url" placeholder="https://your-backend.example/api/exposure">' +
       '<div class="card" data-k="origin"></div><h4>Read selectors (tap Pick, then tap the number on the page)</h4>';
@@ -1886,13 +2012,13 @@
   }
 
   function buildDash() {
-    var el = ui.p.dash, o = dashOrigin();
-    if (!o) { el.innerHTML = '<div class="card">Set the Dashboard URL in Setup first.</div>'; ui.frame = null; return; }
+    var el = ui.p.dash, o = dashOrigin(), fUrl = dashFrameUrl();
+    if (!o || !fUrl) { el.innerHTML = '<div class="card">Set the Dashboard URL in Setup first.</div>'; ui.frame = null; return; }
     el.innerHTML = '<div class="card">In the dashboard, Live / Import tab: lock origin <b>' + esc(location.origin) + '</b>. Keep Dry-Run ON.</div>' +
       '<div class="row"><button class="b" data-a="open">Open in new tab</button><button class="b" data-a="reload">Reload</button></div><iframe title="HBB dashboard" referrerpolicy="no-referrer"></iframe>';
-    ui.frame = el.querySelector('iframe'); ui.frame.src = cfg.dashboardUrl;
-    el.querySelector('[data-a=open]').onclick = function () { rt.win = window.open(cfg.dashboardUrl, 'hbb_dash'); log(rt.win ? 'Dashboard tab opened' : 'Popup blocked'); render(); };
-    el.querySelector('[data-a=reload]').onclick = function () { ui.frame.src = cfg.dashboardUrl; };
+    ui.frame = el.querySelector('iframe'); ui.frame.src = fUrl;
+    el.querySelector('[data-a=open]').onclick = function () { rt.win = window.open(fUrl, 'hbb_dash'); log(rt.win ? 'Dashboard tab opened' : 'Popup blocked'); render(); };
+    el.querySelector('[data-a=reload]').onclick = function () { ui.frame.src = fUrl; };
   }
 
   function render(full) {
@@ -1942,13 +2068,21 @@
       SIDE_SPECS.forEach(function (sp) {
         if (!cfg.sideSel[sp.key]) missSide.push({group: 'side', key: sp.key, label: sp.label});
       });
+      var hasTotalsOk = Boolean(p && p.hasPoolTotals);
+      var hasBetCtrlsOk = Boolean(cfg.bet.dragonBtn && cfg.bet.tigerBtn && (cfg.bet.amountInput || cfg.chips));
+      var hasDashConnOk = Boolean(dashOrigin() && rt.msgs > 0);
+      var liveChecklist =
+        '<div class="card" style="margin-bottom:6px;background:#09111f"><b>LIVE Setup Checklist (3 steps):</b><br>' +
+        (hasTotalsOk ? '✅' : '❌') + ' 1. Pool Totals (' + (hasTotalsOk ? esc(p.totalsSource) : 'connect HBBEmitter or Exposure API URL below') + ')<br>' +
+        (hasBetCtrlsOk ? '✅' : '❌') + ' 2. Bet Controls (dragonBtn, tigerBtn &amp; chips/amount)<br>' +
+        (hasDashConnOk ? '✅' : '⏳') + ' 3. Dashboard Bridge (' + (dashOrigin() || 'set Dashboard URL') + ')</div>';
       var oddsBanner = p && p.oddsOnlyDetected && !p.hasPoolTotals
-        ? '<div class="card warn" style="margin-bottom:6px"><b>Customer Page (Odds Only):</b> Total stakes for Dragon/Tiger are not on this page — do not Pick odds. Use <b>HBBEmitter</b> or <b>Exposure API URL</b>; bot stays safely in Dry-Run.</div>'
+        ? '<div class="card warn" style="margin-bottom:6px"><b>Customer Page (Odds Only):</b> Total stakes for Dragon/Tiger are not on this page — do not Pick odds. Paste your <b>Exposure API URL</b> below or connect <b>HBBEmitter</b> for real totals; Dry-Run Simulation works now.</div>'
         : '';
       if (!missMain.length && !missSide.length) {
-        mp.innerHTML = oddsBanner + '<span class="ok">All core &amp; side-bet selectors detected.</span>';
+        mp.innerHTML = liveChecklist + oddsBanner + '<span class="ok">All Pickable selectors detected.</span>';
       } else {
-        var mh = oddsBanner + '<b>Missing selectors (Pick fallback)</b><div class="row" style="flex-wrap:wrap">';
+        var mh = liveChecklist + oddsBanner + '<b>Missing selectors (Pick fallback)</b><div class="row" style="flex-wrap:wrap">';
         missMain.concat(missSide.slice(0, 12)).forEach(function (item) {
           mh += '<button class="b" style="flex:0 1 auto;min-height:34px;font-size:12px" data-mpick="' + esc(item.group + ':' + item.key) + '">Pick ' + esc(item.label) + '</button>';
         });
@@ -1968,6 +2102,12 @@
       }
     }
     $('settings').textContent = 'Active bot settings (from dashboard):\n' + JSON.stringify(cfg.settings);
+    var np = ui.root.querySelector('[data-k=netProbe]');
+    if (np) {
+      np.textContent = rt.netProbes.length
+        ? 'Network Probe (Fetch/XHR/WS/Iframe):\n' + rt.netProbes.join('\n')
+        : 'Network Probe (Fetch/XHR/WS/Iframe): no game JSON payloads captured yet.';
+    }
     if (full) {
       Array.prototype.forEach.call(ui.root.querySelectorAll('[data-t]'), function (b) { b.classList.toggle('on', b.getAttribute('data-t') === ui.tab); });
       Object.keys(ui.p).forEach(function (k) { ui.p[k].style.display = k === ui.tab ? '' : 'none'; });

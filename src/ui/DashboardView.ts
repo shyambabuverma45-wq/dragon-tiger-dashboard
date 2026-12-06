@@ -165,7 +165,7 @@ export class DashboardView {
     this.header = createHeader(m('header'), {
       onModeChange: (mode) => {
         this.engine.setMode(mode);
-        if (mode === 'LIVE' && !this.engine.getSnapshot().live.connected) {
+        if (mode === 'LIVE' && this.activeTab !== 'live' && this.activeTab !== 'setup') {
           this.selectTab('live');
         }
       },

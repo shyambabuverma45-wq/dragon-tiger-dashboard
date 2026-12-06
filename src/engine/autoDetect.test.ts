@@ -45,6 +45,7 @@ interface Core {
     doc: Document,
     selMap?: Record<string, string>
   ) => {oddsOnly: boolean; detectedOdds: {Dragon: number | null; Tiger: number | null; Tie: number | null}};
+  parseNetworkJson: (raw: unknown) => unknown;
   extractExposureFromPayload: (payload: unknown) => {
     dragonTotal: number | null;
     tigerTotal: number | null;
@@ -52,6 +53,8 @@ interface Core {
     timer: number | null;
     roundId: string | null;
     balance: number | null;
+    dragonCard: {rank: number; suit?: string} | null;
+    tigerCard: {rank: number; suit?: string} | null;
     detectedOdds: {Dragon: number | null; Tiger: number | null; Tie: number | null};
     hasTotals: boolean;
     hasOddsOnly: boolean;
@@ -384,3 +387,33 @@ test('autoDetect & parseBalanceText read UP365 inline Balance:0.99, fractional <
   assert.ok(rSib.sel.timer);
   assert.equal(docSiblings.querySelector(rSib.sel.timer)?.textContent?.replace(/\s+/g, ''), '14');
 });
+
+test('parseNetworkJson unwraps Socket.IO frames and separates exchange runner odds from real stakes', () => {
+  const oddsFrame = core.parseNetworkJson(
+    '42["dt20",{"mid":"DT-901","autotime":9,"runners":[{"nat":"Dragon","b1":"1.95","l1":"1.97"},{"nat":"Tiger","b1":"1.95","l1":"1.97"}]}]'
+  );
+  assert.ok(oddsFrame);
+  const oddsOnly = core.extractExposureFromPayload(oddsFrame);
+  assert.equal(oddsOnly.hasTotals, false);
+  assert.equal(oddsOnly.hasOddsOnly, true);
+  assert.equal(oddsOnly.dragonTotal, null);
+  assert.equal(oddsOnly.tigerTotal, null);
+  assert.equal(oddsOnly.detectedOdds.Dragon, 1.95);
+  assert.equal(oddsOnly.detectedOdds.Tiger, 1.95);
+  assert.equal(oddsOnly.timer, 9);
+  assert.equal(oddsOnly.roundId, 'DT-901');
+
+  const stakeFrame = core.parseNetworkJson(
+    '451-["exposure",{"autotime":7,"c1":"K♠","c2":"4♥","runners":[{"nat":"Dragon","b1":"1.95","totalStake":35000},{"nat":"Tiger","b1":"1.95","totalStake":21000}]}]'
+  );
+  assert.ok(stakeFrame);
+  const withStakes = core.extractExposureFromPayload(stakeFrame);
+  assert.equal(withStakes.hasTotals, true);
+  assert.equal(withStakes.hasOddsOnly, false);
+  assert.equal(withStakes.dragonTotal, 35000);
+  assert.equal(withStakes.tigerTotal, 21000);
+  assert.equal(withStakes.dragonCard?.rank, 13);
+  assert.equal(withStakes.tigerCard?.rank, 4);
+  assert.equal(core.parseNetworkJson('not-json'), null);
+});
+

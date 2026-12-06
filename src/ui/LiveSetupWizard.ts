@@ -865,6 +865,7 @@ export function createLiveSetupWizard(
   const connDiagMsg = q('connDiagMsg');
   const oddsNoticeBox = q('oddsNoticeBox');
   const autoSetupChecklist = q('autoSetupChecklist');
+  const emitterBridgeBox = q<HTMLDetailsElement>('emitterBridgeBox');
   const totalsSourceBadge = q('totalsSourceBadge');
   const copyWizEmitterBtn = q<HTMLButtonElement>('copyWizEmitterBtn');
   const copyWizSnippetBtn = q<HTMLButtonElement>('copyWizSnippetBtn');
@@ -1017,10 +1018,11 @@ export function createLiveSetupWizard(
       })
       .join('');
 
-    oddsNoticeBox.classList.toggle(
-      'hidden',
-      !(evalRes.oddsOnlyDetected && evalRes.totalsSource === 'none')
-    );
+    const showOddsGuide = evalRes.oddsOnlyDetected && evalRes.totalsSource === 'none';
+    oddsNoticeBox.classList.toggle('hidden', !showOddsGuide);
+    if (showOddsGuide && emitterBridgeBox) {
+      emitterBridgeBox.open = true;
+    }
 
     const srcLabels: Record<TotalsSourceMode, string> = {
       dom: 'Source: Table DOM',

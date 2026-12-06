@@ -652,11 +652,13 @@ test('Wizard Step 4 explains odds-only customer page, keeps Step 7 locked until 
     const sourceBadge = mount.querySelector<HTMLElement>('[data-wiz="totalsSourceBadge"]')!;
     const step4Summary = mount.querySelector<HTMLElement>('[data-wiz="stepSummary4"]')!;
     const copyEmitterBtn = mount.querySelector<HTMLButtonElement>('[data-wiz="copyWizEmitterBtn"]')!;
+    const emitterBridgeBox = mount.querySelector<HTMLDetailsElement>('[data-wiz="emitterBridgeBox"]')!;
 
     assert.equal(launchBtn.disabled, true);
     assert.ok(!oddsNotice.classList.contains('hidden'));
     assert.match(step4Summary.textContent ?? '', /केवल Odds/);
     assert.match(sourceBadge.textContent ?? '', /Odds-Only/);
+    assert.equal(emitterBridgeBox.open, true);
     assert.ok(copyEmitterBtn);
 
     // Once HBBEmitter provides real totals, Step 4 turns green & Step 7 unlocks
