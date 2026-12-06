@@ -36,6 +36,7 @@ import {ToolExecutionEngine} from './toolEngine.ts';
 import {buildProjectZipBuffer} from './zipExporter.ts';
 
 const tempDirs: string[] = [];
+const dbsToClose: Array<{close(): void}> = [];
 
 function createTempWorkspace(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hbb-agent-test-'));
@@ -52,6 +53,7 @@ function createTempWorkspace(): string {
 }
 
 after(() => {
+  for (const db of dbsToClose) db.close(); // Windows: open SQLite file can't be deleted
   for (const dir of tempDirs) {
     fs.rmSync(dir, {recursive: true, force: true});
   }
@@ -82,6 +84,10 @@ test('securityPolicy blocks traversal, secrets, SSRF, and VP-only violations', (
     classifyToolAction('write_project_file', {filePath: 'package.json', content: '{}'}).decision,
     'approval_required'
   );
+  // Case / double-slash variants hit the same file on Windows and must still need approval
+  for (const filePath of ['src/agent/SecurityPolicy.ts', 'src//agent/securityPolicy.ts', 'Package.json']) {
+    assert.notEqual(classifyToolAction('write_project_file', {filePath, content: 'x'}).decision, 'autonomous', filePath);
+  }
   assert.equal(
     classifyToolAction('manage_database_migration', {action: 'reset'}).decision,
     'approval_required'
@@ -262,7 +268,8 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
     geminiAdapter,
     openAIAdapter: createProviderAdapter('openai-compatible', {monitor}),
   });
-  const {app} = createAgentExpressApp({workspaceRoot: root, router});
+  const {app, setup} = createAgentExpressApp({workspaceRoot: root, router});
+  dbsToClose.push(setup.db);
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
 
@@ -423,7 +430,8 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
 
 test('POST /api/agent/session accepts reverse-proxy origins and rejects untrusted cross-site/null origins', async () => {
   const root = createTempWorkspace();
-  const {app} = createAgentExpressApp({workspaceRoot: root});
+  const {app, setup} = createAgentExpressApp({workspaceRoot: root});
+  dbsToClose.push(setup.db);
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
 
@@ -884,10 +892,11 @@ test('Background task preserves completed tools on summary 503 failure and retry
       openAIAdapter: createProviderAdapter('openai-compatible', {monitor}),
     });
 
-    const {app, memory, tools, tasks} = createAgentExpressApp({
+    const {app, memory, tools, tasks, setup} = createAgentExpressApp({
       workspaceRoot: root,
       router,
     });
+    dbsToClose.push(setup.db);
     const server = http.createServer(app);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
 

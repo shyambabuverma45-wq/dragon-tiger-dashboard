@@ -125,6 +125,7 @@ export class SetupBotController {
   private io: SocketIOServer | null = null;
   private lastSelfTest: SelfTestReport | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private tickInFlight = false;
   private roundEntriesCount = new Map<string, number>();
   private dailyLossAccumulated = 0;
   private lastLiveSampleAt = 0;
@@ -1405,7 +1406,12 @@ export class SetupBotController {
   private startPollingLoop(): void {
     if (this.pollTimer) clearInterval(this.pollTimer);
     this.pollTimer = setInterval(() => {
-      void this.tickBotLoop();
+      // A poll can take up to ~5s; don't stack overlapping ticks every second.
+      if (this.tickInFlight) return;
+      this.tickInFlight = true;
+      void this.tickBotLoop().finally(() => {
+        this.tickInFlight = false;
+      });
     }, 1000);
   }
 
@@ -1421,6 +1427,8 @@ export class SetupBotController {
       siteAuthToken: this.siteAuthToken,
       siteCookie: this.siteCookie,
     });
+    // STOP / KILL BOT may have been pressed while the poll was in flight.
+    if (!this.liveStrip.running || this.liveStrip.killed) return;
 
     const nowMs = Date.now();
     if (!snap.ok || snap.dragonTotal === null || snap.tigerTotal === null) {

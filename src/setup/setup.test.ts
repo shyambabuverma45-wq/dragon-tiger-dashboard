@@ -956,6 +956,7 @@ test('DB-unavailable fallback enters ephemeral mode, keeps /healthz up, shows re
       if (server) {
         await new Promise<void>((resolve) => server!.close(() => resolve()));
       }
+      for (const db of dbsToClose.splice(0)) db.close(); // Windows: open SQLite file can't be deleted
       fs.rmSync(tmpDir, {recursive: true, force: true});
     }
   });
@@ -1012,6 +1013,7 @@ test('Setup Center health badge is green for auto-persistent key, warns on Cloud
       if (server) {
         await new Promise<void>((resolve) => server!.close(() => resolve()));
       }
+      for (const db of dbsToClose.splice(0)) db.close(); // Windows: open SQLite file can't be deleted
       fs.rmSync(tmpDir, {recursive: true, force: true});
     }
   });
@@ -1094,6 +1096,7 @@ test('writable SQLite ignores non-64-hex SETUP_ENCRYPTION_KEY, uses auto-persist
       if (server) {
         await new Promise<void>((resolve) => server!.close(() => resolve()));
       }
+      for (const db of dbsToClose.splice(0)) db.close(); // Windows: open SQLite file can't be deleted
       fs.rmSync(tmpDir, {recursive: true, force: true});
     }
   });

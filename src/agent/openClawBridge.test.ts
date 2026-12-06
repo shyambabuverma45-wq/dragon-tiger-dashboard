@@ -63,16 +63,40 @@ test('registerOpenClawRoutes serves status and executes chat webhook prompt', as
   const addr = server.address() as {port: number};
   const base = `http://127.0.0.1:${addr.port}`;
 
+  const prevSecret = process.env.OPENCLAW_SECRET_KEY;
   try {
     const statusRes = await fetch(`${base}/api/agent/openclaw/status`);
     assert.strictEqual(statusRes.status, 200);
     const statusData = await statusRes.json();
     assert.strictEqual(statusData.canExecuteChanges, true);
 
-    const hookRes = await fetch(`${base}/api/agent/openclaw/webhook`, {
+    const hookBody = JSON.stringify({prompt: 'Fix bet limits and update config'});
+
+    // No secret configured -> webhook must refuse to run prompts
+    delete process.env.OPENCLAW_SECRET_KEY;
+    const openRes = await fetch(`${base}/api/agent/openclaw/webhook`, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({prompt: 'Fix bet limits and update config'}),
+      body: hookBody,
+    });
+    assert.strictEqual(openRes.status, 401);
+    assert.strictEqual(receivedPrompt, '');
+
+    process.env.OPENCLAW_SECRET_KEY = 'hook-secret';
+    const unsignedRes = await fetch(`${base}/api/agent/openclaw/webhook`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: hookBody,
+    });
+    assert.strictEqual(unsignedRes.status, 401);
+
+    const hookRes = await fetch(`${base}/api/agent/openclaw/webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-OpenClaw-Signature': `sha256=${computeOpenClawSignature(hookBody, 'hook-secret')}`,
+      },
+      body: hookBody,
     });
     assert.strictEqual(hookRes.status, 200);
     const hookData = await hookRes.json();
@@ -80,6 +104,8 @@ test('registerOpenClawRoutes serves status and executes chat webhook prompt', as
     assert.strictEqual(hookData.response, 'Processed: Fix bet limits and update config');
     assert.strictEqual(receivedPrompt, 'Fix bet limits and update config');
   } finally {
+    if (prevSecret === undefined) delete process.env.OPENCLAW_SECRET_KEY;
+    else process.env.OPENCLAW_SECRET_KEY = prevSecret;
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

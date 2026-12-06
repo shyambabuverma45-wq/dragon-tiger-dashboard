@@ -129,7 +129,8 @@ export function registerOpenClawRoutes(
     const sigHeader = req.get('x-openclaw-signature');
     const rawBody = JSON.stringify(req.body ?? {});
 
-    if (cfg.secretKey && !verifyOpenClawSignature(rawBody, sigHeader, cfg.secretKey)) {
+    // Webhook can run agent prompts (file edits), so it must never be open without a secret.
+    if (!cfg.secretKey || !verifyOpenClawSignature(rawBody, sigHeader, cfg.secretKey)) {
       res.status(401).json({error: 'Invalid OpenClaw webhook HMAC signature.'});
       return;
     }
