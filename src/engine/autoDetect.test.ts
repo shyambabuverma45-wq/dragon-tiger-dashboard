@@ -417,14 +417,14 @@ test('parseNetworkJson unwraps Socket.IO frames and separates exchange runner od
   assert.equal(oddsOnly.roundId, 'DT-901');
 
   const stakeFrame = core.parseNetworkJson(
-    '451-["exposure",{"autotime":7,"c1":"K♠","c2":"4♥","runners":[{"nat":"Dragon","b1":"1.95","totalStake":35000},{"nat":"Tiger","b1":"1.95","totalStake":21000}]}]'
+    '451-["exposure",{"autotime":7,"c1":"K♠","c2":"4♥","runners":[{"nat":"Dragon","b1":"1.95","totalExposure":41000},{"nat":"Tiger","b1":"1.95","liability":28500}]}]'
   );
   assert.ok(stakeFrame);
   const withStakes = core.extractExposureFromPayload(stakeFrame);
   assert.equal(withStakes.hasTotals, true);
   assert.equal(withStakes.hasOddsOnly, false);
-  assert.equal(withStakes.dragonTotal, 35000);
-  assert.equal(withStakes.tigerTotal, 21000);
+  assert.equal(withStakes.dragonTotal, 41000);
+  assert.equal(withStakes.tigerTotal, 28500);
   assert.equal(withStakes.dragonCard?.rank, 13);
   assert.equal(withStakes.tigerCard?.rank, 4);
   assert.equal(core.parseNetworkJson('not-json'), null);
