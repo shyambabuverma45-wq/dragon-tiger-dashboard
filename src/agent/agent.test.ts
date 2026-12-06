@@ -106,6 +106,22 @@ test('securityPolicy blocks traversal, secrets, SSRF, and VP-only violations', (
     classifyToolAction('write_project_file', {filePath: 'package.json', content: '{}'}).decision,
     'approval_required'
   );
+  // The AI may not touch safety code, undo changes to it, or run arbitrary code without approval
+  for (const filePath of [
+    'src/engine/supervisor.ts', 'src/engine/DragonTigerEngine.ts', 'src/setup/runner.ts', 'src/agent/toolEngine.ts',
+    'public/hbb-mobile.user.js', 'src/ui/LiveBridgePanel.ts', 'src/ui/../engine/supervisor.ts', 'src/ui/cardReveal.test.ts',
+  ]) {
+    assert.notEqual(classifyToolAction('patch_project_file', {filePath, newText: 'x'}).decision, 'autonomous', filePath);
+  }
+  assert.equal(classifyToolAction('rollback_project_file', {changeId: 'c1'}).decision, 'approval_required');
+  const terminal = (command: string, ...args: string[]) =>
+    classifyToolAction('run_terminal_command', {command, args}).decision;
+  assert.equal(terminal('node', '-e', 'x'), 'approval_required');
+  assert.equal(terminal('npx', 'anything'), 'approval_required');
+  assert.equal(terminal('git', 'checkout', 'main'), 'approval_required');
+  assert.equal(terminal('git', 'diff', '--output=src/engine/supervisor.ts'), 'approval_required');
+  assert.equal(terminal('npm', 'test'), 'autonomous');
+  assert.equal(terminal('git', 'log', '--oneline'), 'autonomous');
   // Case / double-slash variants hit the same file on Windows and must still need approval
   for (const filePath of ['src/agent/SecurityPolicy.ts', 'src//agent/securityPolicy.ts', 'Package.json']) {
     assert.notEqual(classifyToolAction('write_project_file', {filePath, content: 'x'}).decision, 'autonomous', filePath);
@@ -187,7 +203,7 @@ test('toolEngine writes with pre-edit backup, patches, and rolls back cleanly', 
     id: '3',
     name: 'rollback_project_file',
     args: {changeId: patchOut.changeId},
-  });
+  }, true);
   assert.equal(rbRes.ok, true);
   assert.equal(
     fs.readFileSync(path.join(root, 'src/ui/Sample.ts'), 'utf8'),

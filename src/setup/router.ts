@@ -256,7 +256,9 @@ export function createSetupRouter(opts: {
     const deployCtx = getDeployCtx(req);
 
     let quickStartError: string | undefined;
-    if (siteUrl && (result.user.role === 'master_admin' || result.user.role === 'operator')) {
+    if (siteUrl && controller.getLiveStrip().killed) {
+      quickStartError = 'KILL BOT is engaged. Signing in does not clear it; press Start Bot yourself.';
+    } else if (siteUrl && (result.user.role === 'master_admin' || result.user.role === 'operator')) {
       const qs = await controller.quickStartWithWebsite(
         result.user.username,
         {

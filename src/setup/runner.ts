@@ -63,12 +63,35 @@ export function buildBetBody(
       }),
     };
   }
-  // A fixed or scaled amount (e.g. {{amount}}00) would bypass every bet limit.
-  if (!template.includes('{{amount}}') || /[\d.eE-]\{\{amount\}\}|\{\{amount\}\}[\d.eE]/.test(template)) {
-    return {ok: false, error: 'Bet body template must contain {{amount}} on its own (no digits attached).'};
+  // A fixed or scaled stake would bypass every bet limit, so {{amount}} must be a whole value...
+  const wholeAmounts = template.match(/:\s*(?:"\{\{amount\}\}"|\{\{amount\}\})\s*(?=[,}])/g) ?? [];
+  if (wholeAmounts.length === 0 || wholeAmounts.length !== template.split('{{amount}}').length - 1) {
+    return {ok: false, error: 'Bet body template must contain {{amount}} as a whole value (nothing attached to it).'};
   }
   if (!/\{\{side(:[^|{}]+\|[^|{}]+\|[^|{}]+)?\}\}/.test(template)) {
     return {ok: false, error: 'Bet body template must contain {{side}} or {{side:DRAGON|TIGER|TIE}}.'};
+  }
+  for (const [, codes] of template.matchAll(/\{\{side:([^{}]+)\}\}/g)) {
+    if (new Set(codes.split('|').map((c) => c.trim())).size !== 3) {
+      return {ok: false, error: 'Dragon, Tiger and Tie need three different side codes.'};
+    }
+  }
+  // ...and no other field may carry a fixed number, except identifiers such as gameId or tableCode.
+  let fixedNumberField = '';
+  const findFixedNumbers = (node: unknown, key: string): void => {
+    if (node && typeof node === 'object') {
+      for (const [k, v] of Object.entries(node)) findFixedNumbers(v, Array.isArray(node) ? key : k);
+    } else if (/\d/.test(String(node)) && !/(id|code|type|version|game|table|market|currency)$/i.test(key)) {
+      fixedNumberField = key;
+    }
+  };
+  try {
+    findFixedNumbers(JSON.parse(template.replace(/\{\{[^{}]*\}\}/g, 'null')), '');
+  } catch {
+    return {ok: false, error: 'Bet body template is not valid JSON.'};
+  }
+  if (fixedNumberField) {
+    return {ok: false, error: `Bet body template has a fixed number in "${fixedNumberField}"; only ID/code/type fields may have one.`};
   }
   const sideIndex = ['Dragon', 'Tiger', 'Tie'].indexOf(bet.side);
   const escape = (v: string) => JSON.stringify(v).slice(1, -1);
@@ -173,9 +196,8 @@ export class SetupBotController {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private tickInFlight = false;
   private roundEntries = new Map<string, {count: number; spent: number}>();
-  // shortcut: in memory, so a server restart re-bases the day; store in the DB if restarts become routine
-  private dayStart: {day: string; balance: number} | null = null;
   private lastLiveSampleAt = 0;
+  private lastSnapshot = {target: '', signature: '', changedAt: 0};
   private siteAuthToken = '';
   private siteCookie = '';
 
@@ -1034,7 +1056,7 @@ export class SetupBotController {
         this.liveStrip.tigerTotal = snap.tigerTotal;
         this.liveStrip.tieTotal = snap.tieTotal;
         this.liveStrip.balance = snap.balance;
-        this.lastLiveSampleAt = Date.now();
+        this.isSnapshotFresh(snap, Date.now(), bundle.settings.staleDataSeconds);
         this.emitLiveUpdate();
 
         items.push({
@@ -1117,7 +1139,69 @@ export class SetupBotController {
     return report;
   }
 
+  private liveTarget(): string {
+    const d = this.db.getDiscovery();
+    return d.houseOnlyTotalsUrl || d.endpoints.totalsUrl || d.endpoints.roundUrl;
+  }
+
+  /** Fresh = round, timer or totals were seen changing within the stale limit; a frozen API never is. */
+  private isSnapshotFresh(
+    snap: Awaited<ReturnType<typeof pollLiveSnapshotOnce>>,
+    nowMs: number,
+    staleDataSeconds: number
+  ): boolean {
+    const staleMs = staleDataSeconds * 1000;
+    const target = this.liveTarget();
+    const signature = JSON.stringify([snap.roundId, snap.timer, snap.dragonTotal, snap.tigerTotal, snap.tieTotal]);
+    const last = this.lastSnapshot;
+    if (target !== last.target || signature !== last.signature) {
+      // A difference only proves live data when it follows a recent sample from the same site.
+      const continuous = target === last.target && nowMs - this.lastLiveSampleAt <= staleMs + 5000;
+      this.lastSnapshot = {target, signature, changedAt: continuous ? nowMs : 0};
+    }
+    this.lastLiveSampleAt = nowMs;
+    return nowMs - this.lastSnapshot.changedAt <= staleMs;
+  }
+
+  /** Drop from today's highest balance on this site, so a deposit cannot hide a loss. */
+  private dailyLoss(balance: number): number {
+    const day = new Date().toLocaleDateString('en-CA');
+    return this.db.recordDailyPeak(new URL(this.liveTarget()).origin, day, balance) - balance;
+  }
+
+  /** Manual entry. A LIVE one obeys KILL, Max Daily Loss and Min Balance just like the bot. */
   async sendTestEntry(
+    actor: string,
+    input: {side: 'Dragon' | 'Tiger' | 'Tie'; amount: number; confirmed: boolean}
+  ): ReturnType<SetupBotController['submitEntry']> {
+    if (input.confirmed && !this.liveStrip.dryRun) {
+      const {settings, betLimit} = this.db.getSettingsBundle();
+      const snap = await pollLiveSnapshotOnce(this.db.getDiscovery(), {
+        allowLoopback: this.allowLoopbackForTest,
+        secrets: this.db.getConnectionSecrets(),
+        siteAuthToken: this.siteAuthToken,
+        siteCookie: this.siteCookie,
+      });
+      const amount = capBetByLimit(Number(input.amount), betLimit, input.side === 'Tie', settings.maxTieBet);
+      let error = '';
+      if (!snap.ok || snap.balance === null) {
+        error = 'LIVE entry refused: balance unavailable, so the limits cannot be checked.';
+      } else if (
+        settings.circuitBreakerEnabled &&
+        settings.maxDailyLoss > 0 &&
+        this.dailyLoss(snap.balance) >= settings.maxDailyLoss
+      ) {
+        error = 'LIVE entry refused: Max Daily Loss reached.';
+      } else if (snap.balance - amount < settings.minBalance) {
+        error = 'LIVE entry refused: it would go below Min Balance.';
+      }
+      if (error) return {ok: false, dryRun: false, cappedAmount: amount, serverResponse: '', error};
+      this.liveStrip.roundId = snap.roundId;
+    }
+    return this.submitEntry(actor, input);
+  }
+
+  private async submitEntry(
     actor: string,
     input: {side: 'Dragon' | 'Tiger' | 'Tie'; amount: number; confirmed: boolean}
   ): Promise<{
@@ -1178,6 +1262,16 @@ export class SetupBotController {
         createdBy: actor,
       });
       return {ok: true, dryRun: true, cappedAmount: capped, serverResponse: msg};
+    }
+
+    if (this.liveStrip.killed) {
+      return {
+        ok: false,
+        dryRun: false,
+        cappedAmount: capped,
+        serverResponse: '',
+        error: 'KILL BOT is engaged: no LIVE entry was sent.',
+      };
     }
 
     const secrets = this.db.getConnectionSecrets();
@@ -1500,7 +1594,7 @@ export class SetupBotController {
       return;
     }
 
-    this.lastLiveSampleAt = nowMs;
+    const fresh = this.isSnapshotFresh(snap, nowMs, bundle.settings.staleDataSeconds);
     this.liveStrip.roundId = snap.roundId;
     this.liveStrip.timer = snap.timer;
     this.liveStrip.dragonTotal = snap.dragonTotal;
@@ -1509,13 +1603,7 @@ export class SetupBotController {
     this.liveStrip.balance = snap.balance;
     this.liveStrip.lastError = '';
 
-    // Daily loss = drop from the first balance seen today (same rule as the userscript).
-    const today = new Date(nowMs).toDateString();
-    if (snap.balance !== null && this.dayStart?.day !== today) {
-      this.dayStart = {day: today, balance: snap.balance};
-    }
-    const dailyLoss =
-      snap.balance !== null && this.dayStart ? this.dayStart.balance - snap.balance : 0;
+    const dailyLoss = snap.balance === null ? 0 : this.dailyLoss(snap.balance);
 
     if (this.liveStrip.manualOverride) {
       this.emitLiveUpdate();
@@ -1529,6 +1617,12 @@ export class SetupBotController {
     ) {
       this.stopBot('system', 'Circuit breaker: max daily loss reached.');
       this.liveStrip.lastError = 'Circuit breaker tripped: Max Daily Loss reached.';
+      this.emitLiveUpdate();
+      return;
+    }
+
+    if (!fresh) {
+      this.liveStrip.lastError = `Stale data (no change seen in ${bundle.settings.staleDataSeconds}s) — entries paused.`;
       this.emitLiveUpdate();
       return;
     }
@@ -1575,7 +1669,7 @@ export class SetupBotController {
         if (this.roundEntries.size > 50) {
           this.roundEntries.delete(this.roundEntries.keys().next().value!);
         }
-        const entry = await this.sendTestEntry('bot', {side: decision.side, amount, confirmed: true});
+        const entry = await this.submitEntry('bot', {side: decision.side, amount, confirmed: true});
         if (!entry.dryRun) {
           let problem = entry.ok ? '' : `LIVE bet failed (${entry.error}).`;
           if (entry.ok) {
@@ -1587,8 +1681,11 @@ export class SetupBotController {
               siteAuthToken: this.siteAuthToken,
               siteCookie: this.siteCookie,
             });
-            if (after.balance === null || snap.balance! - after.balance < entry.cappedAmount * 0.99) {
+            const drop = after.balance === null ? 0 : snap.balance! - after.balance;
+            if (drop < entry.cappedAmount * 0.99) {
               problem = 'LIVE bet not confirmed: balance did not drop.';
+            } else if (drop > entry.cappedAmount * 1.01) {
+              problem = `Balance dropped by ${drop}, more than the ${entry.cappedAmount} bet.`;
             }
           }
           if (problem && this.liveStrip.running) {

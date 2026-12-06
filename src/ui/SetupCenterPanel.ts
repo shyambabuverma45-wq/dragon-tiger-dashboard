@@ -599,7 +599,7 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
           <label class="setup-field"><span>Bet Body Template (JSON, optional)</span>
             <textarea class="import-textarea" name="betTemplate" rows="3" spellcheck="false" placeholder="${esc('{"selection":"{{side:D|T|X}}","stake":{{amount}},"round":"{{roundId}}"}')}">${esc(d.fieldMapping.betTemplate ?? '')}</textarea>
           </label>
-          <p class="setup-help">Site ke API docs jaisa JSON likhein. {{side:D|T|X}} = Dragon|Tiger|Tie ke codes. Khaali chhodein to upar ki Bet Side / Amount keys use hongi. Password ya API key yahan na likhein. Dry Run me "Send test entry" poora JSON dikhata hai.</p>
+          <p class="setup-help">Site ke API docs jaisa JSON likhein. {{side:D|T|X}} = Dragon|Tiger|Tie ke codes. Khaali chhodein to upar ki Bet Side / Amount keys use hongi. Amount hamesha {{amount}} ho; fixed number sirf ID/code/type wale fields me chalega. Password ya API key yahan na likhein. Dry Run me "Send test entry" poora JSON dikhata hai.</p>
           <div class="setup-actions-row">
             <button type="submit" class="btn btn-outline btn-sm" ${busy ? 'disabled' : ''}>Save Mapping &amp; Verify</button>
           </div>
