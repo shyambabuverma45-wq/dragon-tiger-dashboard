@@ -19,7 +19,7 @@ import {
   validateExternalUrl,
 } from './crypto.ts';
 import {SetupDatabase} from './database.ts';
-import {capBetByLimit, computeCappedStrategyDecision} from './runner.ts';
+import {buildBetBody, capBetByLimit, computeCappedStrategyDecision, SetupBotController} from './runner.ts';
 import {applyDriverMigrations, ensureAppSecret, MysqlSqlDriver} from './sqlDriver.ts';
 import type {SetupBootstrapState} from './types.ts';
 
@@ -53,6 +53,7 @@ async function startMockHouseSite(opts?: {
   let timer = opts?.initialTimer ?? 14;
   let dragonTotal = 1200;
   let tigerTotal = 600;
+  let balance = 15000;
   const expectedToken = 'cust-token-xyz';
 
   const server = http.createServer((req, res) => {
@@ -73,6 +74,7 @@ async function startMockHouseSite(opts?: {
           res.end(JSON.stringify({error: 'Unauthorized'}));
           return;
         }
+        balance -= Number((JSON.parse(body || '{}') as {amount?: number}).amount ?? 0);
         res.writeHead(200, {'Content-Type': 'application/json'});
         res.end(JSON.stringify({accepted: true, received: body}));
       });
@@ -110,7 +112,7 @@ async function startMockHouseSite(opts?: {
           dragonTotal,
           tigerTotal,
           tieTotal: 50,
-          balance: 15000,
+          balance,
         })
       );
       return;
@@ -245,6 +247,178 @@ test('bet limit cap enforces amount = min(difference, limit) and tie cap', () =>
 
   assert.equal(decision.side, 'Tiger');
   assert.equal(decision.amount, 1000);
+});
+
+test('server bot bets the LOWEST side and enforces step, round cap, min balance and max daily loss', async () => {
+  const site: {roundId: string; timer: number; d: number; t: number; balance: number | null} = {
+    roundId: 'R1', timer: 2, d: 5000, t: 4650, balance: 10000,
+  };
+  const bets: Array<{side: string; amount: number; stake?: number}> = [];
+  let acceptBets = true;
+  let betStatus = 200;
+  let extraCharge = 0;
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      if (req.method === 'POST') {
+        const bet = JSON.parse(body);
+        bets.push(bet);
+        if (acceptBets && site.balance !== null) site.balance -= (bet.amount ?? bet.stake) + extraCharge;
+        res.statusCode = betStatus;
+      }
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(site));
+    });
+  });
+  serversToClose.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as {port: number}).port}`;
+
+  const db = new SetupDatabase({dbPath: ':memory:'});
+  dbsToClose.push(db);
+  const cur = db.getDiscovery();
+  db.saveDiscovery('t', {
+    endpoints: {...cur.endpoints, totalsUrl: `${base}/totals`, betUrl: `${base}/bet`},
+    fieldMapping: {
+      roundId: 'roundId', timer: 'timer', dragonTotal: 'd', tigerTotal: 't', tieTotal: '',
+      balance: 'balance', betSide: 'side', betAmount: 'amount',
+    },
+  });
+  const saved = db.saveSettingsBundle('t', {
+    betLimitPreset: '1000',
+    settings: {threshold: 100, betStep: 100, maxEntriesPerRound: 2, maxVpPerRound: 1200, minBalance: 500, maxDailyLoss: 3000},
+  });
+  assert.equal(saved.ok, true);
+
+  const bot = new SetupBotController(db, {workspaceRoot: process.cwd(), allowLoopbackForTest: true});
+  const strip = (bot as unknown as {liveStrip: {running: boolean; dryRun: boolean; lastError: string}}).liveStrip;
+  assert.equal(strip.dryRun, true, 'Dry-Run stays the default');
+  strip.running = true;
+  strip.dryRun = false; // mock site only
+  const tick = async (patch: Partial<typeof site>) => {
+    Object.assign(site, patch);
+    bets.length = 0;
+    await bot.tickBotLoop();
+    return bets.map((b) => `${b.side}:${b.amount}`);
+  };
+
+  assert.deepEqual(await tick({timer: 3}), [], 'first poll alone does not prove the data is live');
+  assert.match(strip.lastError, /Stale data/);
+  assert.deepEqual(await tick({timer: 2}), ['Tiger:300'], 'LOW side, 350 rounded down to betStep');
+  assert.deepEqual(await tick({d: 1000, t: 9000}), ['Dragon:900'], 'round cap 1200 minus 300 already spent');
+  assert.deepEqual(await tick({}), [], 'max 2 entries per round');
+  assert.deepEqual(await tick({roundId: 'R2', timer: 0}), [], 'betting closed');
+  assert.deepEqual(await tick({timer: 9}), [], 'outside last N seconds');
+  assert.deepEqual(await tick({timer: 2, d: 1000, t: 1100}), [], 'gap equal to threshold');
+  assert.deepEqual(await tick({d: 1000, t: 9000, balance: null}), [], 'LIVE without balance');
+  assert.match(strip.lastError, /Balance unavailable/);
+  assert.deepEqual(await tick({balance: 7001}), ['Dragon:1000'], 'loss 2999 is still under the limit');
+  assert.deepEqual(await tick({roundId: 'R3', balance: 7000}), [], 'loss 3000 trips the breaker');
+  assert.equal(strip.running, false);
+  assert.match(strip.lastError, /Max Daily Loss/);
+
+  // Restarting the same day does not clear the loss
+  strip.running = true;
+  assert.deepEqual(await tick({roundId: 'R4'}), []);
+  assert.equal(strip.running, false);
+
+  // Min balance is a reserve: a bet may never dip into it
+  db.saveSettingsBundle('t', {settings: {maxDailyLoss: 1_000_000}});
+  strip.running = true;
+  assert.deepEqual(await tick({roundId: 'R5', balance: 750}), ['Dragon:200']);
+  assert.equal(strip.running, true, 'confirmed bets keep the bot running');
+
+  // Custom API format
+  const cur2 = db.getDiscovery();
+  db.saveDiscovery('t', {
+    fieldMapping: {...cur2.fieldMapping, betTemplate: '{"sel":"{{side:D|T|X}}","stake":{{amount}},"mid":"{{roundId}}","game":"dt"}'},
+  });
+  await tick({roundId: 'R6', balance: 750});
+  assert.deepEqual(bets, [{sel: 'D', stake: 200, mid: 'R6', game: 'dt'}]);
+
+  // HTTP 200 but the bet was not taken, then an HTTP error: both stop the bot
+  acceptBets = false;
+  assert.equal((await tick({roundId: 'R7', balance: 750})).length, 1);
+  assert.equal(strip.running, false);
+  assert.match(strip.lastError, /balance did not drop/);
+  strip.running = true;
+  betStatus = 500;
+  assert.equal((await tick({roundId: 'R8'})).length, 1);
+  assert.equal(strip.running, false);
+  assert.match(strip.lastError, /HTTP 500/);
+
+  // Bet accepted but the site took more than the stake
+  betStatus = 200;
+  strip.running = true;
+  site.balance = 9000;
+  acceptBets = true;
+  extraCharge = 500;
+  assert.equal((await tick({roundId: 'R9'})).length, 1);
+  assert.equal(strip.running, false);
+  assert.match(strip.lastError, /more than the/);
+  extraCharge = 0;
+
+  // A deposit cannot hide a loss, and a server restart does not forget it
+  db.saveSettingsBundle('t', {settings: {maxDailyLoss: 3000, staleDataSeconds: 1}});
+  strip.running = true;
+  assert.equal((await tick({roundId: 'R10', balance: 50000})).length, 1);
+  assert.equal((await tick({roundId: 'R11', balance: 46000})).length, 0);
+  assert.match(strip.lastError, /Max Daily Loss/);
+  const restarted = new SetupBotController(db, {workspaceRoot: process.cwd(), allowLoopbackForTest: true});
+  const strip2 = (restarted as unknown as {liveStrip: typeof strip}).liveStrip;
+  strip2.running = true;
+  await restarted.tickBotLoop();
+  assert.match(strip2.lastError, /Max Daily Loss/);
+
+  // Frozen API: same answer again and again, even for a round we have not bet on
+  strip.running = true;
+  await tick({roundId: 'R12', balance: 50000, timer: 9});
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  assert.deepEqual(await tick({}), []);
+  assert.match(strip.lastError, /Stale data/);
+
+  // Manual LIVE entry obeys the same limits and KILL
+  const manual = async (patch: Partial<typeof site>) => {
+    Object.assign(site, patch);
+    bets.length = 0;
+    const out = await bot.sendTestEntry('op', {side: 'Tiger', amount: 100, confirmed: true});
+    return {sent: bets.length, error: out.error};
+  };
+  assert.deepEqual(await manual({balance: 50000}), {sent: 1, error: undefined});
+  assert.match((await manual({balance: 46000})).error ?? '', /Max Daily Loss/);
+  assert.match((await manual({balance: null})).error ?? '', /balance unavailable/);
+  db.saveSettingsBundle('t', {settings: {maxDailyLoss: 1_000_000}});
+  assert.match((await manual({balance: 550})).error ?? '', /Min Balance/);
+  bot.killBot('op');
+  const afterKill = await manual({balance: 50000});
+  assert.equal(afterKill.sent, 0);
+  assert.match(afterKill.error ?? '', /KILL BOT/);
+  bot.dispose();
+});
+
+test('bet body template fills site codes and refuses anything that could bypass limits', () => {
+  const bet = {side: 'Tie' as const, amount: 50, roundId: 'a"b'};
+  const build = (betTemplate: string) => buildBetBody({betTemplate}, bet);
+  assert.deepEqual(buildBetBody({}, bet), {ok: true, body: '{"side":"Tie","amount":50,"roundId":"a\\"b"}'});
+  assert.deepEqual(build('{"s":{{side:1|2|3}},"a":"{{amount}}","r":"{{roundId}}"}'), {ok: true, body: '{"s":3,"a":"50","r":"a\\"b"}'});
+  for (const bad of [
+    '{"s":"{{side}}","a":5000}',
+    '{"s":"{{side}}","note":"{{amount}}","stake":5000}',
+    '{"s":"{{side}}","note":"{{amount}}","stake":"5000"}',
+    '{"s":"{{side}}","a":{{amount}},"multiplier":10}',
+    '{"s":"{{side}}","a":{{amount}},"bets":[{"gameId":1,"stake":[5000]}]}',
+    '{"a":"{{side:1|2|3}}{{amount}}"}',
+    '{"s":"{{side:D|D|D}}","a":{{amount}}}',
+    '{"s":"{{side}}","a":{{amount}}00}',
+    '{"s":"{{side}}","a":9{{amount}}}',
+    '{"s":"D","a":{{amount}}}',
+    '{"s":"{{side:D|T}}","a":{{amount}}}',
+    '{"s":"{{side}}","a":{{amount}}',
+  ]) {
+    assert.equal(build(bad).ok, false, bad);
+  }
+  assert.equal(build('{"gameId":20,"tableCode":"dt20","bet":{"s":"{{side}}","a":{{amount}}}}').ok, true);
 });
 
 test('SSRF validator blocks loopback/private metadata URLs by default', () => {
@@ -680,6 +854,18 @@ test('customer ID + password + website link ONLY auto-connects, starts bot, and 
   assert.equal(loginRes.json.liveStrip.running, true);
   assert.equal(loginRes.json.liveStrip.dryRun, false);
 
+  // After KILL, signing in with a website link must not restart the bot
+  await client.req('/api/setup/bot/kill', {method: 'POST'});
+  await client.req('/api/setup/auth/logout', {method: 'POST'});
+  const afterKill = await client.req<SetupBootstrapState>('/api/setup/auth/login', {
+    method: 'POST',
+    body: {username: 'customer@example.com', password: 'Customer!StrongPass99', siteUrl: mockSite.baseUrl, liveAutoBet: true},
+  });
+  assert.equal(afterKill.status, 200);
+  assert.match(afterKill.json.quickStartError ?? '', /KILL BOT/);
+  assert.equal(afterKill.json.liveStrip.killed, true);
+  assert.equal(afterKill.json.liveStrip.running, false);
+
   srv.controllerDispose();
 });
 
@@ -876,6 +1062,7 @@ test('concurrent startup race-safety converges on single winning key in SQLite a
     const migrated = await applyDriverMigrations(mysqlDriver, process.cwd());
     assert.ok(migrated.includes('001_setup_center.mysql.sql'));
     assert.ok(migrated.includes('002_app_secrets.mysql.sql'));
+    assert.ok(migrated.includes('003_bot_daily_peak.mysql.sql'));
     assert.ok(executedSql.some((s) => s.includes('app_secrets')));
 
     const [m1, m2] = await Promise.all([
