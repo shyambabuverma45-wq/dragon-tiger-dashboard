@@ -265,7 +265,7 @@ export function createAgentExpressApp(opts?: {
     }
   };
 
-  const getAuthenticatedSetupOperator = (req: Request) => {
+  const getSetupSession = (req: Request) => {
     const cookieHeader = req.headers.cookie || '';
     const match = cookieHeader.match(/(?:^|;\s*)hbb_setup_sid=([^;]+)/);
     if (!match) return null;
@@ -275,7 +275,11 @@ export function createAgentExpressApp(opts?: {
     } catch {
       // ignore malformed URI sequence
     }
-    const sess = setupDb.getSession(sid);
+    return setupDb.getSession(sid);
+  };
+
+  const getAuthenticatedSetupOperator = (req: Request) => {
+    const sess = getSetupSession(req);
     if (!sess) return null;
     if (sess.user.role !== 'master_admin' && sess.user.role !== 'operator') return null;
     return sess;
@@ -443,11 +447,29 @@ export function createAgentExpressApp(opts?: {
     });
   });
 
-  // Issue same-origin short-lived HMAC Bearer session token (never stored in localStorage)
+  // Issue same-origin short-lived HMAC Bearer session token (never stored in localStorage).
+  // The token unlocks terminal / file-write / ZIP export, so it requires a Setup Center
+  // master_admin login. No localhost or dev exemption in any environment.
   app.post('/api/agent/session', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const check = validateSessionOrigin(req);
     if (!check.ok) {
       res.status(403).json({error: check.reason, code: 'FORBIDDEN_ORIGIN'});
+      return;
+    }
+    const sess = getSetupSession(req);
+    if (!sess) {
+      res.status(401).json({
+        error: 'Please sign in to Setup Center as Master Admin to use the AI Agent.',
+        code: 'AUTH_REQUIRED',
+      });
+      return;
+    }
+    if (sess.user.role !== 'master_admin') {
+      res.status(403).json({
+        error: `Role "${sess.user.role}" cannot use the AI Agent (terminal / code edits). Master Admin only.`,
+        code: 'FORBIDDEN_ROLE',
+      });
       return;
     }
     const token = createSessionToken(getRequestHostOrigin(req));

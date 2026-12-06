@@ -52,6 +52,28 @@ function createTempWorkspace(): string {
   return dir;
 }
 
+/** Setup Center login via the existing endpoints; returns {cookie, csrf}. */
+async function setupAuth(
+  base: string,
+  path: '/api/setup/auth/bootstrap-admin' | '/api/setup/auth/login',
+  username: string,
+  password: string
+): Promise<{cookie: string; csrf: string}> {
+  const res = await fetch(`${base}${path}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-Requested-With': 'dt-setup-spa'},
+    body: JSON.stringify({username, password}),
+  });
+  assert.ok(res.status === 200 || res.status === 201, `${path} -> ${res.status}`);
+  const cookie = (res.headers.get('set-cookie') || '').split(';')[0];
+  assert.match(cookie, /^hbb_setup_sid=/);
+  const json = (await res.json()) as {csrfToken?: string};
+  return {cookie, csrf: json.csrfToken ?? ''};
+}
+
+const loginMasterAdmin = (base: string) =>
+  setupAuth(base, '/api/setup/auth/bootstrap-admin', 'master_house', 'StrongHouse!Password99');
+
 after(() => {
   for (const db of dbsToClose) db.close(); // Windows: open SQLite file can't be deleted
   for (const dir of tempDirs) {
@@ -281,8 +303,9 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
     const unauth = await fetch(`${base}/api/agent/bootstrap`);
     assert.equal(unauth.status, 401);
 
-    // Get session token
-    const sessRes = await fetch(`${base}/api/agent/session`, {method: 'POST'});
+    // Get session token (requires Setup Center Master Admin login)
+    const {cookie} = await loginMasterAdmin(base);
+    const sessRes = await fetch(`${base}/api/agent/session`, {method: 'POST', headers: {Cookie: cookie}});
     assert.equal(sessRes.status, 200);
     const {token} = (await sessRes.json()) as {token: string};
     assert.ok(token);
@@ -440,6 +463,8 @@ test('POST /api/agent/session accepts reverse-proxy origins and rejects untruste
 
   try {
     const addr = server.address() as {port: number};
+    // Origin rules are checked on top of the Master Admin login.
+    const {cookie} = await loginMasterAdmin(`http://127.0.0.1:${addr.port}`);
     const devOrigin = 'https://ais-dev-uppnw54pwzkdaudf3pcl5t-147353444211.asia-southeast1.run.app';
     const preOrigin = 'https://ais-pre-uppnw54pwzkdaudf3pcl5t-147353444211.asia-southeast1.run.app';
 
@@ -452,6 +477,7 @@ test('POST /api/agent/session accepts reverse-proxy origins and rejects untruste
           path: '/api/agent/session',
           method: 'POST',
           headers: {
+            Cookie: cookie,
             Host: `localhost:${addr.port}`,
             Origin: devOrigin,
             'X-Forwarded-Host': 'ais-dev-uppnw54pwzkdaudf3pcl5t-147353444211.asia-southeast1.run.app',
@@ -473,6 +499,7 @@ test('POST /api/agent/session accepts reverse-proxy origins and rejects untruste
     const resSameOrigin = await fetch(`http://127.0.0.1:${addr.port}/api/agent/session`, {
       method: 'POST',
       headers: {
+        Cookie: cookie,
         Origin: preOrigin,
         'Sec-Fetch-Site': 'same-origin',
       },
@@ -483,6 +510,7 @@ test('POST /api/agent/session accepts reverse-proxy origins and rejects untruste
     const resCustomHeader = await fetch(`http://127.0.0.1:${addr.port}/api/agent/session`, {
       method: 'POST',
       headers: {
+        Cookie: cookie,
         Origin: preOrigin,
         'X-Requested-With': 'dt-agent-spa',
       },
@@ -493,6 +521,7 @@ test('POST /api/agent/session accepts reverse-proxy origins and rejects untruste
     const resAllowed = await fetch(`http://127.0.0.1:${addr.port}/api/agent/session`, {
       method: 'POST',
       headers: {
+        Cookie: cookie,
         Origin: 'https://static-frontend.example',
         'Sec-Fetch-Site': 'cross-site',
       },
@@ -504,6 +533,7 @@ test('POST /api/agent/session accepts reverse-proxy origins and rejects untruste
     const resCrossSite = await fetch(`http://127.0.0.1:${addr.port}/api/agent/session`, {
       method: 'POST',
       headers: {
+        Cookie: cookie,
         Origin: 'https://evil.example',
         'Sec-Fetch-Site': 'cross-site',
         'X-Requested-With': 'dt-agent-spa',
@@ -515,6 +545,7 @@ test('POST /api/agent/session accepts reverse-proxy origins and rejects untruste
     const resNullOrigin = await fetch(`http://127.0.0.1:${addr.port}/api/agent/session`, {
       method: 'POST',
       headers: {
+        Cookie: cookie,
         Origin: 'null',
       },
     });
@@ -522,6 +553,80 @@ test('POST /api/agent/session accepts reverse-proxy origins and rejects untruste
   } finally {
     if (prevAllowed === undefined) delete process.env.ALLOWED_AGENT_ORIGINS;
     else process.env.ALLOWED_AGENT_ORIGINS = prevAllowed;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('POST /api/agent/session requires a Setup Center Master Admin login (401 / 403), no localhost exemption', async () => {
+  const root = createTempWorkspace();
+  const {app, setup} = createAgentExpressApp({workspaceRoot: root});
+  dbsToClose.push(setup.db);
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const prevEnv = process.env.NODE_ENV;
+  try {
+    const base = `http://127.0.0.1:${(server.address() as {port: number}).port}`;
+    const session = (headers: Record<string, string> = {}) =>
+      fetch(`${base}/api/agent/session`, {method: 'POST', headers});
+
+    // 1. No login -> 401, even from localhost with the SPA / same-origin dev headers, also in production
+    for (const env of ['development', 'production']) {
+      process.env.NODE_ENV = env;
+      const devHeaders: Array<Record<string, string>> = [
+        {},
+        {'X-Requested-With': 'dt-agent-spa'},
+        {'Sec-Fetch-Site': 'same-origin'},
+      ];
+      for (const headers of devHeaders) {
+        const r = await session(headers);
+        assert.equal(r.status, 401, `${env} ${JSON.stringify(headers)}`);
+        const body = (await r.json()) as {token?: string; code?: string};
+        assert.equal(body.code, 'AUTH_REQUIRED');
+        assert.equal(body.token, undefined);
+      }
+    }
+    // Forged / unknown session cookie -> 401
+    assert.equal((await session({Cookie: 'hbb_setup_sid=forged-session-id'})).status, 401);
+
+    // 2. Master Admin login -> token works on a protected route
+    const admin = await loginMasterAdmin(base);
+    const ok = await session({Cookie: admin.cookie});
+    assert.equal(ok.status, 200);
+    const {token} = (await ok.json()) as {token: string};
+    const boot = await fetch(`${base}/api/agent/bootstrap`, {headers: {Authorization: `Bearer ${token}`}});
+    assert.equal(boot.status, 200);
+
+    // 3. Wrong roles (operator, auditor) -> 403, no token
+    for (const role of ['operator', 'auditor'] as const) {
+      const created = await fetch(`${base}/api/setup/users`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'dt-setup-spa',
+          'X-CSRF-Token': admin.csrf,
+          Cookie: admin.cookie,
+        },
+        body: JSON.stringify({username: `${role}_user`, password: 'Role!StrongPass99', role}),
+      });
+      assert.equal(created.status, 201, `create ${role}`);
+      const user = await setupAuth(base, '/api/setup/auth/login', `${role}_user`, 'Role!StrongPass99');
+      const denied = await session({Cookie: user.cookie});
+      assert.equal(denied.status, 403, role);
+      const body = (await denied.json()) as {token?: string; code?: string};
+      assert.equal(body.code, 'FORBIDDEN_ROLE');
+      assert.equal(body.token, undefined);
+    }
+
+    // 4. After logout the old cookie no longer gets a token
+    const logout = await fetch(`${base}/api/setup/auth/logout`, {
+      method: 'POST',
+      headers: {'X-Requested-With': 'dt-setup-spa', 'X-CSRF-Token': admin.csrf, Cookie: admin.cookie},
+    });
+    assert.equal(logout.status, 200);
+    assert.equal((await session({Cookie: admin.cookie})).status, 401);
+  } finally {
+    if (prevEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevEnv;
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
@@ -903,7 +1008,8 @@ test('Background task preserves completed tools on summary 503 failure and retry
     try {
       const addr = server.address() as {port: number};
       const base = `http://127.0.0.1:${addr.port}`;
-      const sessRes = await fetch(`${base}/api/agent/session`, {method: 'POST'});
+      const {cookie} = await loginMasterAdmin(base);
+      const sessRes = await fetch(`${base}/api/agent/session`, {method: 'POST', headers: {Cookie: cookie}});
       const {token} = (await sessRes.json()) as {token: string};
 
       // Step 1: Initial /api/agent/chat executes write_project_file, then fails summary with 503
