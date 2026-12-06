@@ -1058,7 +1058,12 @@ export async function startAgentServer(port?: number): Promise<void> {
       }
     } catch (err) {
       const safeErr = redactSecrets(err instanceof Error ? err.message : String(err));
-      console.error('[SECURITY WARNING] MySQL setup initialization failed; using fallback storage:', safeErr);
+      const isNetworkError = /\b(ETIMEDOUT|ECONNREFUSED|ENOTFOUND|timeout)\b/i.test(safeErr);
+      if (isNetworkError) {
+        console.warn('[NOTICE] MySQL unreachable (%s); seamlessly using local SQLite/ephemeral fallback storage.', safeErr);
+      } else {
+        console.error('[SECURITY WARNING] MySQL setup initialization failed; using fallback storage:', safeErr);
+      }
       setup.controller.setMysqlHealth({
         configured: true,
         connected: false,
