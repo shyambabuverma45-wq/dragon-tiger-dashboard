@@ -537,6 +537,8 @@ export function createAICommandCenter(
     if (sessionToken) return sessionToken;
     const res = await fetch(apiUrl('/api/agent/session'), {
       method: 'POST',
+      // Token requires the Setup Center login cookie (also when the API base is another allowed origin).
+      credentials: 'include',
       headers: {
         'X-Requested-With': 'dt-agent-spa',
       },
@@ -574,12 +576,13 @@ export function createAICommandCenter(
     if (init?.body && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
     }
-    let res = await fetch(targetUrl, {...init, headers});
+    // The agent token is bound to the Setup Center login cookie, so send it on every call.
+    let res = await fetch(targetUrl, {...init, headers, credentials: 'include'});
     if (res.status === 401) {
       sessionToken = null;
       const freshToken = await ensureToken();
       headers.set('Authorization', `Bearer ${freshToken}`);
-      res = await fetch(targetUrl, {...init, headers});
+      res = await fetch(targetUrl, {...init, headers, credentials: 'include'});
     }
     return res;
   }

@@ -26,13 +26,16 @@ import {createSideBetPanel, type SideBetPanelController} from './SideBetPanel.ts
 import {createStakeTable, type StakeTableController} from './StakeTable.ts';
 import {createHealthDashboard, type HealthDashboardController} from './HealthDashboard.ts';
 import {createSetupCenterPanel, type SetupCenterController} from './SetupCenterPanel.ts';
+import {createRtpReportPanel, type RtpReportPanelController} from './RtpReportPanel.ts';
+import {createAutopilotCard, type AutopilotCardController} from './AutopilotCard.ts';
+import {createSupervisorCard, type SupervisorCardController} from './SupervisorCard.ts';
 
 export interface DashboardCallbacks {
   onEnterSimulator: () => void;
   onEnterXR?: () => void;
 }
 
-type TabId = 'setup' | 'settings' | 'audit' | 'history' | 'live' | 'learn' | 'agent' | 'health';
+type TabId = 'setup' | 'settings' | 'audit' | 'history' | 'rtp' | 'live' | 'learn' | 'agent' | 'health';
 
 export class DashboardView {
   private root: HTMLElement;
@@ -60,6 +63,9 @@ export class DashboardView {
   private agentPanel!: AICommandCenterController;
   private healthPanel!: HealthDashboardController;
   private setupPanel!: SetupCenterController;
+  private rtpPanel!: RtpReportPanelController;
+  private autopilot!: AutopilotCardController;
+  private supervisorCard!: SupervisorCardController;
   private pwaController!: PwaController;
 
   private tabBtns = new Map<TabId, HTMLButtonElement>();
@@ -106,6 +112,8 @@ export class DashboardView {
         <section class="kpi-grid" data-mount="kpis" aria-label="Key metrics"></section>
         <main class="desk-grid">
           <div class="desk-primary">
+            <section class="panel-card" data-mount="autopilot"></section>
+            <section class="panel-card" data-mount="supervisor"></section>
             <section class="panel-card" data-mount="stakeTable"></section>
             <section class="panel-card" data-mount="cardReveal"></section>
             <section class="panel-card" data-mount="sideBetPanel"></section>
@@ -116,6 +124,7 @@ export class DashboardView {
               <button type="button" class="tab-btn" role="tab" data-tab-btn="settings">Settings</button>
               <button type="button" class="tab-btn" role="tab" data-tab-btn="audit">Audit Log</button>
               <button type="button" class="tab-btn is-active" role="tab" data-tab-btn="history">History Chart</button>
+              <button type="button" class="tab-btn" role="tab" data-tab-btn="rtp">RTP Report</button>
               <button type="button" class="tab-btn" role="tab" data-tab-btn="live">Live / Import</button>
               <button type="button" class="tab-btn" role="tab" data-tab-btn="learn">Learn</button>
               <button type="button" class="tab-btn" role="tab" data-tab-btn="agent">AI Agent</button>
@@ -125,6 +134,7 @@ export class DashboardView {
             <section class="panel-card hidden" role="tabpanel" data-tab-panel="settings"></section>
             <section class="panel-card hidden" role="tabpanel" data-tab-panel="audit"></section>
             <section class="panel-card" role="tabpanel" data-tab-panel="history"></section>
+            <section class="panel-card hidden" role="tabpanel" data-tab-panel="rtp"></section>
             <section class="panel-card hidden" role="tabpanel" data-tab-panel="live"></section>
             <section class="panel-card hidden" role="tabpanel" data-tab-panel="learn"></section>
             <section class="panel-card hidden" role="tabpanel" data-tab-panel="agent"></section>
@@ -185,8 +195,14 @@ export class DashboardView {
       }
     );
     this.controls = createControlStrip(m('controls'), {
-      onKill: () => this.engine.killBot(),
-      onToggleBot: () => this.engine.toggleBot(),
+      onKill: () => {
+        this.engine.killBot();
+        this.supervisorCard.noteUserCommand('kill');
+      },
+      onToggleBot: () => {
+        this.engine.toggleBot();
+        this.supervisorCard.noteUserCommand(this.engine.getSnapshot().botEnabled ? 'start' : 'stop');
+      },
       onToggleSim: () => this.engine.toggleSimulatePlayers(),
       onQuickBet: (side, amount) => this.engine.placeManualPlayerBet(side, amount),
       onJumpWindow: () => this.engine.jumpToBotWindow(),
@@ -199,11 +215,13 @@ export class DashboardView {
       },
     });
     this.kpis = createKpiGrid(m('kpis'));
+    this.autopilot = createAutopilotCard(m('autopilot'));
+    this.supervisorCard = createSupervisorCard(m('supervisor'), this.engine);
     this.stakeTable = createStakeTable(m('stakeTable'));
     this.cardReveal = createCardReveal(m('cardReveal'));
     this.sideBetPanel = createSideBetPanel(m('sideBetPanel'), this.engine);
 
-    const tabs: TabId[] = ['setup', 'settings', 'audit', 'history', 'live', 'learn', 'agent', 'health'];
+    const tabs: TabId[] = ['setup', 'settings', 'audit', 'history', 'rtp', 'live', 'learn', 'agent', 'health'];
     for (let i = 0; i < tabs.length; i++) {
       const id = tabs[i];
       const btn = this.root.querySelector<HTMLButtonElement>(`[data-tab-btn="${id}"]`)!;
@@ -230,13 +248,15 @@ export class DashboardView {
     this.settingsPanel = createSettingsPanel(this.tabPanels.get('settings')!, this.engine);
     this.auditLog = createAuditLog(this.tabPanels.get('audit')!);
     this.chartPanel = createChartPanel(this.tabPanels.get('history')!);
+    this.rtpPanel = createRtpReportPanel(this.tabPanels.get('rtp')!);
     this.livePanel = createLiveBridgePanel(
       this.tabPanels.get('live')!,
       this.engine,
       (enabled) => {
         this.dryRunGuard = enabled;
         if (this.latestSnapshot) this.render(this.latestSnapshot);
-      }
+      },
+      (type) => this.supervisorCard.noteUserCommand(type)
     );
     this.learnPanel = createLearnPanel(this.tabPanels.get('learn')!, () => {
       this.selectTab('history');
@@ -356,6 +376,8 @@ export class DashboardView {
     }
     if (tab === 'history') {
       this.chartPanel.redraw();
+    } else if (tab === 'rtp') {
+      this.rtpPanel.redraw();
     } else if (tab === 'setup') {
       this.setupPanel.onActivated();
     } else if (tab === 'agent') {
@@ -400,11 +422,14 @@ export class DashboardView {
     this.alerts.update(snap, effectiveDryRun);
     this.controls.update(snap);
     this.kpis.update(snap);
+    this.autopilot.update(snap);
+    this.supervisorCard.update(snap);
     this.stakeTable.update(snap);
     this.cardReveal.update(snap);
     this.sideBetPanel.update(snap);
     this.settingsPanel.update(snap);
     this.auditLog.update(snap);
+    this.rtpPanel.update(snap);
     this.chartPanel.update(snap);
     this.livePanel.update(snap, effectiveDryRun);
     this.learnPanel.update(snap);
@@ -474,6 +499,7 @@ export class DashboardView {
     this.livePanel.dispose();
     this.agentPanel.dispose();
     this.healthPanel.dispose();
+    this.supervisorCard.dispose();
     this.pwaController.dispose();
     this.floatingReturnBtn.remove();
   }

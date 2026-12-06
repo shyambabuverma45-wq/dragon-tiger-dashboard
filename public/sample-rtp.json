@@ -1,0 +1,13 @@
+{
+  "note": "Theoretical RTP values from game maths (standard rules). Replace with your own platform's API.",
+  "games": [
+    { "name": "European Roulette (single zero)", "rtp": 97.30 },
+    { "name": "American Roulette (double zero)", "rtp": 94.74 },
+    { "name": "Baccarat - Banker bet", "rtp": 98.94 },
+    { "name": "Baccarat - Player bet", "rtp": 98.76 },
+    { "name": "Baccarat - Tie bet (8:1)", "rtp": 85.64 },
+    { "name": "Dragon Tiger - Dragon/Tiger (half back on tie)", "rtp": 96.27 },
+    { "name": "Dragon Tiger - Tie bet (8:1)", "rtp": 67.23 },
+    { "name": "Craps - Pass Line", "rtp": 98.59 }
+  ]
+}

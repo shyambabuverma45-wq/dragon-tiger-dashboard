@@ -13,8 +13,10 @@ const BASE_SCRIPT = fs.readFileSync(
 );
 
 const tempDirs: string[] = [];
+const dbsToClose: Array<{close(): void}> = [];
 
 after(() => {
+  for (const db of dbsToClose) db.close(); // Windows: open SQLite file can't be deleted
   for (const dir of tempDirs) {
     fs.rmSync(dir, {recursive: true, force: true});
   }
@@ -67,7 +69,8 @@ test('GET /install/hbb.user.js serves personalized script with x-forwarded heade
   fs.mkdirSync(path.join(dir, 'public'), {recursive: true});
   fs.writeFileSync(path.join(dir, 'public', 'hbb-mobile.user.js'), BASE_SCRIPT, 'utf8');
 
-  const {app} = createAgentExpressApp({workspaceRoot: dir});
+  const {app, setup} = createAgentExpressApp({workspaceRoot: dir});
+  dbsToClose.push(setup.db);
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
 

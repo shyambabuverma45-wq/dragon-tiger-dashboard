@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import express, {type Express, type Request, type Response} from 'express';
+import express, {type Express, type NextFunction, type Request, type Response} from 'express';
 import {Server as SocketIOServer} from 'socket.io';
 import {
   getEncryptionKeyStatus,
@@ -246,7 +246,6 @@ export function createAgentExpressApp(opts?: {
   app.get('/api/healthz', sendHealthz);
 
   app.use('/api/setup', setup.router);
-  registerOpenClawRoutes(app, () => memory.getSnapshot(), orchestrator);
 
   const isAllowedExposureCorsOrigin = (rawOrigin: string | undefined): string => {
     if (!rawOrigin || rawOrigin.includes('*') || rawOrigin === 'null') return '';
@@ -265,7 +264,7 @@ export function createAgentExpressApp(opts?: {
     }
   };
 
-  const getAuthenticatedSetupOperator = (req: Request) => {
+  const getSetupSession = (req: Request) => {
     const cookieHeader = req.headers.cookie || '';
     const match = cookieHeader.match(/(?:^|;\s*)hbb_setup_sid=([^;]+)/);
     if (!match) return null;
@@ -275,11 +274,34 @@ export function createAgentExpressApp(opts?: {
     } catch {
       // ignore malformed URI sequence
     }
-    const sess = setupDb.getSession(sid);
+    return setupDb.getSession(sid);
+  };
+
+  const getAuthenticatedSetupOperator = (req: Request) => {
+    const sess = getSetupSession(req);
     if (!sess) return null;
     if (sess.user.role !== 'master_admin' && sess.user.role !== 'operator') return null;
     return sess;
   };
+
+  // Agent Bearer token must belong to the CURRENT Master Admin login session:
+  // logout, expiry, disabling the user or a role change all invalidate it at once.
+  const requireAgentAuth = (req: Request, res: Response, next: NextFunction) => {
+    const match = (req.get('authorization') || '').match(/^Bearer\s+(.+)$/i);
+    const sess = getSetupSession(req);
+    if (!match || !sess || sess.user.role !== 'master_admin' || !verifySessionToken(match[1], sess.sessionId)) {
+      res.status(401).json({
+        error: 'Unauthorized: agent token invalid/expired or your Setup Center login ended. Sign in again as Master Admin.',
+        code: 'AUTH_INVALID',
+      });
+      return;
+    }
+    next();
+  };
+
+  // OpenClaw: webhook stays HMAC-signed (no login); test-sync needs the Master Admin agent login.
+  app.post('/api/agent/openclaw/test-sync', requireAgentAuth);
+  registerOpenClawRoutes(app, () => memory.getSnapshot(), orchestrator);
 
   app.options('/api/exposure/live', (req, res) => {
     const allowedOrigin = isAllowedExposureCorsOrigin(req.get('origin'));
@@ -443,36 +465,45 @@ export function createAgentExpressApp(opts?: {
     });
   });
 
-  // Issue same-origin short-lived HMAC Bearer session token (never stored in localStorage)
+  // Issue same-origin short-lived HMAC Bearer session token (never stored in localStorage).
+  // The token unlocks terminal / file-write / ZIP export, so it requires a Setup Center
+  // master_admin login. No localhost or dev exemption in any environment.
   app.post('/api/agent/session', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const check = validateSessionOrigin(req);
     if (!check.ok) {
       res.status(403).json({error: check.reason, code: 'FORBIDDEN_ORIGIN'});
       return;
     }
-    const token = createSessionToken(getRequestHostOrigin(req));
+    const sess = getSetupSession(req);
+    if (!sess) {
+      res.status(401).json({
+        error: 'Please sign in to Setup Center as Master Admin to use the AI Agent.',
+        code: 'AUTH_REQUIRED',
+      });
+      return;
+    }
+    if (sess.user.role !== 'master_admin') {
+      res.status(403).json({
+        error: `Role "${sess.user.role}" cannot use the AI Agent (terminal / code edits). Master Admin only.`,
+        code: 'FORBIDDEN_ROLE',
+      });
+      return;
+    }
+    const token = createSessionToken(getRequestHostOrigin(req), sess.sessionId);
     res.json({
       token,
       algorithm: 'aes-256-gcm+hmac-sha256',
     });
   });
 
-  // Protect all remaining /api/agent/* endpoints with Bearer session token
+  // Protect all remaining /api/agent/* endpoints with a login-bound Bearer token
   app.use('/api/agent', (req, res, next) => {
     if (req.path === '/health' || req.path === '/session') {
       next();
       return;
     }
-    const auth = req.get('authorization') || '';
-    const match = auth.match(/^Bearer\s+(.+)$/i);
-    if (!match || !verifySessionToken(match[1])) {
-      res.status(401).json({
-        error: 'Unauthorized: invalid or expired agent session token.',
-        code: 'AUTH_INVALID',
-      });
-      return;
-    }
-    next();
+    requireAgentAuth(req, res, next);
   });
 
   app.get('/api/agent/bootstrap', (_req, res) => {

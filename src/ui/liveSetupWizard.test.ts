@@ -403,7 +403,12 @@ test('pingLiveBridge sends ping to liveSource and records pong latency + diagnos
     const checkBtn = mount.querySelector<HTMLButtonElement>('[data-wiz="checkConnBtn"]')!;
     const msgBox = mount.querySelector<HTMLElement>('[data-wiz="connDiagMsg"]')!;
     checkBtn.click();
-    await new Promise((resolve) => setTimeout(resolve, 420));
+    // Wait for the async check (health fetch + 350ms pong wait) to finish instead of a fixed sleep,
+    // which was flaky on slower runs.
+    const deadline = Date.now() + 3000;
+    while (/जाँच चल रही है/.test(msgBox.textContent ?? '') && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
     assert.ok(!msgBox.classList.contains('hidden'));
     assert.match(msgBox.textContent ?? '', /दोनों तरफ़ लाइव कनेक्शन OK/);
     wiz.dispose();

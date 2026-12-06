@@ -8,8 +8,10 @@ import {EXPOSURE_TTL_MS, ExposureRelayStore} from './exposureRelay.ts';
 import {createAgentExpressApp} from './serverApp.ts';
 
 const tempDirs: string[] = [];
+const dbsToClose: Array<{close(): void}> = [];
 
 after(() => {
+  for (const db of dbsToClose) db.close(); // Windows: open SQLite file can't be deleted
   for (const dir of tempDirs) {
     fs.rmSync(dir, {recursive: true, force: true});
   }
@@ -66,6 +68,7 @@ test('Exposure Relay HTTP API enforces auth on POST /api/exposure/push, hides to
     dataSubDir: '.agent-data',
     setupAllowLoopback: true,
   });
+  dbsToClose.push(setup.db);
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
 

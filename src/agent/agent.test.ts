@@ -36,6 +36,7 @@ import {ToolExecutionEngine} from './toolEngine.ts';
 import {buildProjectZipBuffer} from './zipExporter.ts';
 
 const tempDirs: string[] = [];
+const dbsToClose: Array<{close(): void}> = [];
 
 function createTempWorkspace(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hbb-agent-test-'));
@@ -51,7 +52,30 @@ function createTempWorkspace(): string {
   return dir;
 }
 
+/** Setup Center login via the existing endpoints; returns {cookie, csrf}. */
+async function setupAuth(
+  base: string,
+  path: '/api/setup/auth/bootstrap-admin' | '/api/setup/auth/login',
+  username: string,
+  password: string
+): Promise<{cookie: string; csrf: string}> {
+  const res = await fetch(`${base}${path}`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-Requested-With': 'dt-setup-spa'},
+    body: JSON.stringify({username, password}),
+  });
+  assert.ok(res.status === 200 || res.status === 201, `${path} -> ${res.status}`);
+  const cookie = (res.headers.get('set-cookie') || '').split(';')[0];
+  assert.match(cookie, /^hbb_setup_sid=/);
+  const json = (await res.json()) as {csrfToken?: string};
+  return {cookie, csrf: json.csrfToken ?? ''};
+}
+
+const loginMasterAdmin = (base: string) =>
+  setupAuth(base, '/api/setup/auth/bootstrap-admin', 'master_house', 'StrongHouse!Password99');
+
 after(() => {
+  for (const db of dbsToClose) db.close(); // Windows: open SQLite file can't be deleted
   for (const dir of tempDirs) {
     fs.rmSync(dir, {recursive: true, force: true});
   }
@@ -82,6 +106,10 @@ test('securityPolicy blocks traversal, secrets, SSRF, and VP-only violations', (
     classifyToolAction('write_project_file', {filePath: 'package.json', content: '{}'}).decision,
     'approval_required'
   );
+  // Case / double-slash variants hit the same file on Windows and must still need approval
+  for (const filePath of ['src/agent/SecurityPolicy.ts', 'src//agent/securityPolicy.ts', 'Package.json']) {
+    assert.notEqual(classifyToolAction('write_project_file', {filePath, content: 'x'}).decision, 'autonomous', filePath);
+  }
   assert.equal(
     classifyToolAction('manage_database_migration', {action: 'reset'}).decision,
     'approval_required'
@@ -123,6 +151,11 @@ test('bridgeChannel encrypts/authenticates with AES-256-GCM + HMAC and blocks ta
   const token = createSessionToken('http://localhost:3000');
   assert.equal(verifySessionToken(token), true);
   assert.equal(verifySessionToken(`${token}x`), false);
+  // Login-session binding
+  const bound = createSessionToken('http://localhost:3000', 'login-42');
+  assert.equal(verifySessionToken(bound, 'login-42'), true);
+  assert.equal(verifySessionToken(bound, 'login-43'), false);
+  assert.equal(verifySessionToken(token, 'login-42'), false, 'unbound token must not pass a bound check');
 });
 
 test('toolEngine writes with pre-edit backup, patches, and rolls back cleanly', async () => {
@@ -262,7 +295,8 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
     geminiAdapter,
     openAIAdapter: createProviderAdapter('openai-compatible', {monitor}),
   });
-  const {app} = createAgentExpressApp({workspaceRoot: root, router});
+  const {app, setup} = createAgentExpressApp({workspaceRoot: root, router});
+  dbsToClose.push(setup.db);
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
 
@@ -274,15 +308,16 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
     const unauth = await fetch(`${base}/api/agent/bootstrap`);
     assert.equal(unauth.status, 401);
 
-    // Get session token
-    const sessRes = await fetch(`${base}/api/agent/session`, {method: 'POST'});
+    // Get session token (requires Setup Center Master Admin login)
+    const {cookie} = await loginMasterAdmin(base);
+    const sessRes = await fetch(`${base}/api/agent/session`, {method: 'POST', headers: {Cookie: cookie}});
     assert.equal(sessRes.status, 200);
     const {token} = (await sessRes.json()) as {token: string};
     assert.ok(token);
 
     // Authenticated bootstrap succeeds
     const bootRes = await fetch(`${base}/api/agent/bootstrap`, {
-      headers: {Authorization: `Bearer ${token}`},
+      headers: {Authorization: `Bearer ${token}`, Cookie: cookie},
     });
     assert.equal(bootRes.status, 200);
     const bootData = (await bootRes.json()) as {tools: unknown[]; bridgeChannel: {algorithm: string}};
@@ -292,7 +327,7 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
     // Export ZIP succeeds with PKZIP header
     const zipRes = await fetch(`${base}/api/agent/export-zip`, {
       method: 'POST',
-      headers: {Authorization: `Bearer ${token}`},
+      headers: {Authorization: `Bearer ${token}`, Cookie: cookie},
     });
     assert.equal(zipRes.status, 200);
     const arr = new Uint8Array(await zipRes.arrayBuffer());
@@ -301,14 +336,14 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
 
     // Cloud Workspace File Manager, Mobile Upload, Code Editor Save & Terminal
     const filesRes = await fetch(`${base}/api/agent/files?dir=src`, {
-      headers: {Authorization: `Bearer ${token}`},
+      headers: {Authorization: `Bearer ${token}`, Cookie: cookie},
     });
     assert.equal(filesRes.status, 200);
     const filesData = (await filesRes.json()) as {files: string[]};
     assert.ok(filesData.files.includes('src/ui/Sample.ts'));
 
     const readRes = await fetch(`${base}/api/agent/file?path=src/ui/Sample.ts`, {
-      headers: {Authorization: `Bearer ${token}`},
+      headers: {Authorization: `Bearer ${token}`, Cookie: cookie},
     });
     assert.equal(readRes.status, 200);
     const readData = (await readRes.json()) as {content: string};
@@ -318,6 +353,7 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
+        Cookie: cookie,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
@@ -336,6 +372,7 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
+        Cookie: cookie,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
@@ -351,6 +388,7 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
+        Cookie: cookie,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({command: 'node', args: ['--version']}),
@@ -374,6 +412,7 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
+        Cookie: cookie,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({prompt: '   '}),
@@ -384,6 +423,7 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
+        Cookie: cookie,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({prompt: 'Add real money deposit and multi-currency support'}),
@@ -400,6 +440,7 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
+        Cookie: cookie,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({prompt: 'Add real money withdraw button'}),
@@ -410,7 +451,7 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
 
     const taskGetRes = await fetch(
       `${base}/api/agent/tasks/${encodeURIComponent(taskStartData.taskId)}`,
-      {headers: {Authorization: `Bearer ${token}`}}
+      {headers: {Authorization: `Bearer ${token}`, Cookie: cookie}}
     );
     assert.equal(taskGetRes.status, 200);
     const taskGetData = (await taskGetRes.json()) as {task: {id: string}};
@@ -423,7 +464,8 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
 
 test('POST /api/agent/session accepts reverse-proxy origins and rejects untrusted cross-site/null origins', async () => {
   const root = createTempWorkspace();
-  const {app} = createAgentExpressApp({workspaceRoot: root});
+  const {app, setup} = createAgentExpressApp({workspaceRoot: root});
+  dbsToClose.push(setup.db);
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
 
@@ -432,6 +474,8 @@ test('POST /api/agent/session accepts reverse-proxy origins and rejects untruste
 
   try {
     const addr = server.address() as {port: number};
+    // Origin rules are checked on top of the Master Admin login.
+    const {cookie} = await loginMasterAdmin(`http://127.0.0.1:${addr.port}`);
     const devOrigin = 'https://ais-dev-uppnw54pwzkdaudf3pcl5t-147353444211.asia-southeast1.run.app';
     const preOrigin = 'https://ais-pre-uppnw54pwzkdaudf3pcl5t-147353444211.asia-southeast1.run.app';
 
@@ -444,6 +488,7 @@ test('POST /api/agent/session accepts reverse-proxy origins and rejects untruste
           path: '/api/agent/session',
           method: 'POST',
           headers: {
+            Cookie: cookie,
             Host: `localhost:${addr.port}`,
             Origin: devOrigin,
             'X-Forwarded-Host': 'ais-dev-uppnw54pwzkdaudf3pcl5t-147353444211.asia-southeast1.run.app',
@@ -465,6 +510,7 @@ test('POST /api/agent/session accepts reverse-proxy origins and rejects untruste
     const resSameOrigin = await fetch(`http://127.0.0.1:${addr.port}/api/agent/session`, {
       method: 'POST',
       headers: {
+        Cookie: cookie,
         Origin: preOrigin,
         'Sec-Fetch-Site': 'same-origin',
       },
@@ -475,6 +521,7 @@ test('POST /api/agent/session accepts reverse-proxy origins and rejects untruste
     const resCustomHeader = await fetch(`http://127.0.0.1:${addr.port}/api/agent/session`, {
       method: 'POST',
       headers: {
+        Cookie: cookie,
         Origin: preOrigin,
         'X-Requested-With': 'dt-agent-spa',
       },
@@ -485,6 +532,7 @@ test('POST /api/agent/session accepts reverse-proxy origins and rejects untruste
     const resAllowed = await fetch(`http://127.0.0.1:${addr.port}/api/agent/session`, {
       method: 'POST',
       headers: {
+        Cookie: cookie,
         Origin: 'https://static-frontend.example',
         'Sec-Fetch-Site': 'cross-site',
       },
@@ -496,6 +544,7 @@ test('POST /api/agent/session accepts reverse-proxy origins and rejects untruste
     const resCrossSite = await fetch(`http://127.0.0.1:${addr.port}/api/agent/session`, {
       method: 'POST',
       headers: {
+        Cookie: cookie,
         Origin: 'https://evil.example',
         'Sec-Fetch-Site': 'cross-site',
         'X-Requested-With': 'dt-agent-spa',
@@ -507,6 +556,7 @@ test('POST /api/agent/session accepts reverse-proxy origins and rejects untruste
     const resNullOrigin = await fetch(`http://127.0.0.1:${addr.port}/api/agent/session`, {
       method: 'POST',
       headers: {
+        Cookie: cookie,
         Origin: 'null',
       },
     });
@@ -514,6 +564,108 @@ test('POST /api/agent/session accepts reverse-proxy origins and rejects untruste
   } finally {
     if (prevAllowed === undefined) delete process.env.ALLOWED_AGENT_ORIGINS;
     else process.env.ALLOWED_AGENT_ORIGINS = prevAllowed;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('POST /api/agent/session requires a Setup Center Master Admin login (401 / 403), no localhost exemption', async () => {
+  const root = createTempWorkspace();
+  const {app, setup} = createAgentExpressApp({workspaceRoot: root});
+  dbsToClose.push(setup.db);
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const prevEnv = process.env.NODE_ENV;
+  const prevGateway = process.env.OPENCLAW_GATEWAY_URL;
+  delete process.env.OPENCLAW_GATEWAY_URL; // test-sync must not call any real gateway
+  try {
+    const base = `http://127.0.0.1:${(server.address() as {port: number}).port}`;
+    const session = (headers: Record<string, string> = {}) =>
+      fetch(`${base}/api/agent/session`, {method: 'POST', headers});
+
+    // 1. No login -> 401, even from localhost with the SPA / same-origin dev headers, also in production
+    for (const env of ['development', 'production']) {
+      process.env.NODE_ENV = env;
+      const devHeaders: Array<Record<string, string>> = [
+        {},
+        {'X-Requested-With': 'dt-agent-spa'},
+        {'Sec-Fetch-Site': 'same-origin'},
+      ];
+      for (const headers of devHeaders) {
+        const r = await session(headers);
+        assert.equal(r.status, 401, `${env} ${JSON.stringify(headers)}`);
+        const body = (await r.json()) as {token?: string; code?: string};
+        assert.equal(body.code, 'AUTH_REQUIRED');
+        assert.equal(body.token, undefined);
+      }
+    }
+    // Forged / unknown session cookie -> 401
+    assert.equal((await session({Cookie: 'hbb_setup_sid=forged-session-id'})).status, 401);
+
+    // 2. Master Admin login -> token works on a protected route
+    const admin = await loginMasterAdmin(base);
+    const ok = await session({Cookie: admin.cookie});
+    assert.equal(ok.status, 200);
+    const {token} = (await ok.json()) as {token: string};
+    const boot = await fetch(`${base}/api/agent/bootstrap`, {
+      headers: {Authorization: `Bearer ${token}`, Cookie: admin.cookie},
+    });
+    assert.equal(boot.status, 200);
+
+    // 3. Wrong roles (operator, auditor) -> 403, no token
+    for (const role of ['operator', 'auditor'] as const) {
+      const created = await fetch(`${base}/api/setup/users`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'dt-setup-spa',
+          'X-CSRF-Token': admin.csrf,
+          Cookie: admin.cookie,
+        },
+        body: JSON.stringify({username: `${role}_user`, password: 'Role!StrongPass99', role}),
+      });
+      assert.equal(created.status, 201, `create ${role}`);
+      const user = await setupAuth(base, '/api/setup/auth/login', `${role}_user`, 'Role!StrongPass99');
+      const denied = await session({Cookie: user.cookie});
+      assert.equal(denied.status, 403, role);
+      const body = (await denied.json()) as {token?: string; code?: string};
+      assert.equal(body.code, 'FORBIDDEN_ROLE');
+      assert.equal(body.token, undefined);
+    }
+
+    // 4. Token is bound to its login session: no cookie, or another session's cookie -> 401
+    const agentGet = (bearer: string, cookie?: string) =>
+      fetch(`${base}/api/agent/bootstrap`, {
+        headers: {Authorization: `Bearer ${bearer}`, ...(cookie ? {Cookie: cookie} : {})},
+      });
+    assert.equal((await agentGet(token)).status, 401, 'token without login cookie');
+    const admin2 = await setupAuth(base, '/api/setup/auth/login', 'master_house', 'StrongHouse!Password99');
+    assert.equal((await agentGet(token, admin2.cookie)).status, 401, 'token from another session');
+
+    // 5. /api/agent/openclaw/test-sync needs the Master Admin agent login
+    const testSync = (headers: Record<string, string>) =>
+      fetch(`${base}/api/agent/openclaw/test-sync`, {method: 'POST', headers});
+    assert.equal((await testSync({})).status, 401, 'test-sync without login');
+    assert.equal((await testSync({Cookie: admin.cookie})).status, 401, 'test-sync with cookie but no token');
+    // Auth passes -> reaches the handler (400 because no gateway is configured in tests, never 401)
+    assert.equal((await testSync({Authorization: `Bearer ${token}`, Cookie: admin.cookie})).status, 400);
+
+    // 6. Logout: the OLD token stops working immediately, and the cookie gets no new token
+    const logout = await fetch(`${base}/api/setup/auth/logout`, {
+      method: 'POST',
+      headers: {'X-Requested-With': 'dt-setup-spa', 'X-CSRF-Token': admin.csrf, Cookie: admin.cookie},
+    });
+    assert.equal(logout.status, 200);
+    assert.equal((await agentGet(token, admin.cookie)).status, 401, 'old token after logout');
+    assert.equal((await testSync({Authorization: `Bearer ${token}`, Cookie: admin.cookie})).status, 401);
+    assert.equal((await session({Cookie: admin.cookie})).status, 401);
+    // The other, still-active session is unaffected
+    const tok2 = ((await (await session({Cookie: admin2.cookie})).json()) as {token: string}).token;
+    assert.equal((await agentGet(tok2, admin2.cookie)).status, 200);
+  } finally {
+    if (prevEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevEnv;
+    if (prevGateway === undefined) delete process.env.OPENCLAW_GATEWAY_URL;
+    else process.env.OPENCLAW_GATEWAY_URL = prevGateway;
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
@@ -884,17 +1036,19 @@ test('Background task preserves completed tools on summary 503 failure and retry
       openAIAdapter: createProviderAdapter('openai-compatible', {monitor}),
     });
 
-    const {app, memory, tools, tasks} = createAgentExpressApp({
+    const {app, memory, tools, tasks, setup} = createAgentExpressApp({
       workspaceRoot: root,
       router,
     });
+    dbsToClose.push(setup.db);
     const server = http.createServer(app);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
 
     try {
       const addr = server.address() as {port: number};
       const base = `http://127.0.0.1:${addr.port}`;
-      const sessRes = await fetch(`${base}/api/agent/session`, {method: 'POST'});
+      const {cookie} = await loginMasterAdmin(base);
+      const sessRes = await fetch(`${base}/api/agent/session`, {method: 'POST', headers: {Cookie: cookie}});
       const {token} = (await sessRes.json()) as {token: string};
 
       // Step 1: Initial /api/agent/chat executes write_project_file, then fails summary with 503
@@ -902,6 +1056,7 @@ test('Background task preserves completed tools on summary 503 failure and retry
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
+        Cookie: cookie,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({prompt: 'Create src/ui/RecoveredFile.ts cleanly'}),
@@ -953,6 +1108,7 @@ test('Background task preserves completed tools on summary 503 failure and retry
           method: 'POST',
           headers: {
             Authorization: `Bearer ${token}`,
+        Cookie: cookie,
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({stream: false}),

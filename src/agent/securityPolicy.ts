@@ -197,7 +197,9 @@ export function classifyToolAction(
         reason: contentVp.reason,
       };
     }
-    if (SENSITIVE_CONFIG_PATHS.has(filePath)) {
+    // Normalize "src//x", "src/./x" and compare case-insensitively (Windows FS is case-insensitive)
+    const normalizedLower = path.posix.normalize(filePath).toLowerCase();
+    if ([...SENSITIVE_CONFIG_PATHS].some((p) => p.toLowerCase() === normalizedLower)) {
       return {
         decision: 'approval_required',
         category: 'sensitive_config',

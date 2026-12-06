@@ -2687,3 +2687,97 @@ body.ai-drawer-open {
 
 
 
+
+/* ---------- Low-Side Autopilot card ---------- */
+.autopilot-card .ap-badge {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.autopilot-card .ap-badge.ap-ok { color: var(--success); background: var(--success-bg); border-color: var(--tie-border); }
+.autopilot-card .ap-badge.ap-wait { color: var(--warning); background: var(--warning-bg); border-color: var(--warning); }
+.autopilot-card .ap-badge.ap-blocked { color: var(--danger); background: var(--danger-bg); border-color: var(--dragon-border); }
+
+.ap-sides {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+.ap-side {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+.ap-side strong { font-size: 22px; color: var(--text-primary); }
+.ap-name { font-size: 13px; color: var(--text-secondary); }
+.ap-tag { min-height: 18px; font-family: var(--font-mono); font-size: 12px; font-weight: 700; color: var(--text-muted); }
+.ap-side.is-high { border-color: var(--warning); }
+.ap-side.is-high .ap-tag { color: var(--warning); }
+.ap-side.is-low { border-color: var(--success); box-shadow: 0 0 0 1px var(--success) inset; }
+.ap-side.is-low .ap-tag { color: var(--success); }
+
+.ap-bar {
+  display: flex;
+  height: 10px;
+  margin-top: var(--space-3);
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg-inset);
+}
+.ap-bar-dragon { background: var(--dragon-red); transition: width 0.3s ease; }
+.ap-bar-tiger { background: var(--tiger-cyan); transition: width 0.3s ease; }
+
+.ap-verdict {
+  margin: var(--space-3) 0 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  font-weight: 600;
+}
+.ap-verdict.ap-ok { color: var(--success); }
+.ap-verdict.ap-wait { color: var(--warning); }
+.ap-verdict.ap-blocked { color: var(--danger); }
+.ap-blockers { margin: var(--space-2) 0 0; padding-left: 18px; color: var(--text-secondary); font-size: 13px; }
+.ap-blockers:empty { display: none; }
+
+.hl-strip { display: flex; flex-wrap: wrap; gap: 4px; margin-top: var(--space-2); }
+.hl-chip {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+.hl-chip.is-low-win { border-color: var(--success); color: var(--success); }
+.hl-chip.is-high-win { border-color: var(--warning); color: var(--warning); }
+.hl-chip.is-tie { border-color: var(--tie-border); color: var(--tie-green); }
+
+/* ---------- Auto-Supervisor card ---------- */
+.sv-settings { margin-top: var(--space-3); }
+.sv-settings summary { cursor: pointer; color: var(--text-secondary); font-weight: 600; }
+.sv-toggles { display: grid; gap: var(--space-2); margin: var(--space-2) 0; }
+.sv-toggle { display: flex; align-items: center; gap: var(--space-2); min-height: 32px; }
+.sv-num { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); color: var(--text-secondary); }
+.sv-num input { width: 90px; }
+.sv-list { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: grid; gap: 6px; font-size: 13px; }
+.sv-list li { padding: 6px 10px; border-radius: var(--radius-sm); background: var(--bg-inset); border-left: 3px solid var(--border-strong); }
+.sv-list li.sv-critical { border-left-color: var(--danger); color: var(--danger); }
+.sv-list li.sv-warn { border-left-color: var(--warning); color: var(--warning); }
+.sv-list li.sv-ok { border-left-color: var(--success); color: var(--success); }
+.sv-list li small { color: var(--text-secondary); }
+.sv-events { max-height: 220px; overflow-y: auto; }
+.sv-events li.sv-ev-action { border-left-color: var(--tiger-cyan); }
+.sv-events li.sv-ev-warn { border-left-color: var(--warning); }
