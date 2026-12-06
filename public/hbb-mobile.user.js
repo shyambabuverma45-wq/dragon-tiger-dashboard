@@ -961,24 +961,46 @@
     if (!rid) all.some(function (e) { var o = ownText(e); if (/^round\W*#?\s*\d{2,}/i.test(o)) { rid = e; return true; } return false; });
     if (rid) put('sel', 'roundId', rid, 'round');
 
-    // 6) bet controls: amount input, confirm button, chips
+    // 6) bet controls: amount input, confirm button, chips (supports exchange stake inputs & +100/1k quick stake chips)
     var inp = Array.prototype.filter.call(doc.querySelectorAll('input'), function (e) {
       var ty = (e.getAttribute('type') || 'text').toLowerCase();
-      return /^(number|tel|text)$/.test(ty) && isShown(e) && /amount|stake|bet|wager|chip/.test(hintOf(e) + ' ' + (e.getAttribute('placeholder') || '').toLowerCase() + ' ' + (e.getAttribute('aria-label') || '').toLowerCase());
+      if (!/^(number|tel|text)$/.test(ty) || !isShown(e)) return false;
+      var meta = (
+        hintOf(e) + ' ' +
+        hintOf(e.parentElement) + ' ' +
+        hintOf(e.parentElement && e.parentElement.parentElement) + ' ' +
+        (e.getAttribute('placeholder') || '').toLowerCase() + ' ' +
+        (e.getAttribute('aria-label') || '').toLowerCase() + ' ' +
+        (e.getAttribute('formcontrolname') || '').toLowerCase()
+      );
+      if (/\b(user|username|pass|password|login|email|search|promo|coupon)\b/.test(meta)) return false;
+      if (/amount|stake|bet[-_ ]?(amt|val|input)?|wager|chip|\bpts\b|\bamt\b/.test(meta)) return true;
+      return ty === 'number' && /betslip|bet[-_ ]?slip|place[-_ ]?bet|quick[-_ ]?bet/.test(meta);
     })[0];
     if (inp) put('bet', 'amountInput', inp, 'amount input');
     var conf = Array.prototype.filter.call(doc.querySelectorAll('button,[role=button],input[type=button],input[type=submit]'), function (e) {
-      return isShown(e) && /^(confirm( bet)?|place bet|bet now|confirm & bet|confirm and bet)$/i.test(flat(e.textContent || e.value));
+      return isShown(e) && /^(confirm( bet)?|place bet|bet now|confirm & bet|confirm and bet|submit bet)$/i.test(flat(e.textContent || e.value));
     })[0];
     if (conf) put('bet', 'confirmBtn', conf, 'confirm');
     if (!inp) {
       var chips = {}, count = 0;
+      var stdDenom = {10: 1, 20: 1, 25: 1, 50: 1, 100: 1, 200: 1, 500: 1, 1000: 1, 2000: 1, 5000: 1, 10000: 1, 25000: 1, 50000: 1, 100000: 1};
       all.forEach(function (e) {
+        if (e.querySelectorAll('*').length > 2) return;
         var t = flat(e.textContent);
-        if (!isNumText(t)) return;
+        if (!t || t.length > 10) return;
+        var cleanChipText = t.replace(/^\+/, '').trim();
+        if (!isNumText(cleanChipText)) return;
         var h = hintOf(e) + ' ' + hintOf(e.parentElement) + ' ' + hintOf(e.parentElement && e.parentElement.parentElement);
-        var v = parseNum(t);
-        if (/chip|coin|denom/.test(h) && v != null && v >= 1 && v <= 1e6 && !chips[v] && e.querySelectorAll('*').length <= 2) { chips[v] = cssPath(e, doc); count++; }
+        if (/\b(dragon|tiger|tie|odds|payout|card|rank|balance|wallet|timer|round|header|nav|menu)\b/.test(h)) return;
+        var isClickableChip = /^(BUTTON|A)$/i.test(e.tagName) || e.getAttribute('role') === 'button' || e.hasAttribute('onclick') || /chip|coin|denom|stake|quick|btn|amt/.test(h);
+        if (!isClickableChip) return;
+        var v = parseNum(cleanChipText);
+        if (v == null || v < 1 || v > 1e6 || chips[v]) return;
+        if (/chip|coin|denom|stake|quick[-_ ]?bet|bet[-_ ]?(val|amt)|amt[-_ ]?btn/.test(h) || stdDenom[v]) {
+          chips[v] = cssPath(e, doc);
+          count++;
+        }
       });
       if (count >= 2) { res.chips = JSON.stringify(chips); res.found.push({group: 'bet', key: 'chips', sel: res.chips, preview: count + ' chips', why: 'chips'}); }
     }
@@ -1411,7 +1433,7 @@
   var rt = {running: false, dryRun: true, killed: false, status: 'Stopped', msgs: 0, lastTimer: null, roundId: 1,
     round: {id: null, bets: 0, spent: 0, own: {Dragon: 0, Tiger: 0, Tie: 0}, staleSig: null},
     last: null, lastSide: null, busy: false, win: null, pick: null, log: [],
-    netFeed: null, netProbes: [], emitterFeed: null,
+    netFeed: null, netMetaFeed: null, exposureApiFeed: null, netProbes: [], emitterFeed: null,
     adminSharedFeed: null, adminPublishedCount: 0,
     simRound: {id: 1, timer: 15, dragon: 4200, tiger: 6800, tie: 300}};
   var sharedBc = null;
@@ -1521,8 +1543,17 @@
       if (!obj || typeof obj !== 'object') return;
       if (obj.source === 'HBB' || obj.source === 'HBB-DASH') return;
       var ext = extractExposureFromPayload(obj);
-      if (ext.hasTotals || ext.hasOddsOnly || ext.timer != null || ext.dragonCard || ext.tigerCard) {
-        rt.netFeed = Object.assign({ts: Date.now()}, ext);
+      var stamp = Date.now();
+      if (ext.hasTotals) {
+        if (kind === 'API') {
+          rt.exposureApiFeed = Object.assign({ts: stamp}, ext);
+        } else {
+          rt.netFeed = Object.assign({ts: stamp}, ext);
+        }
+        addNetProbe(kind || 'NET', rawUrl || '', ext);
+      } else if (ext.hasOddsOnly || ext.timer != null || ext.dragonCard || ext.tigerCard) {
+        // Keep odds/timer/cards metadata separate so odds-only frames never wipe real totals
+        rt.netMetaFeed = Object.assign({ts: stamp}, ext);
         addNetProbe(kind || 'NET', rawUrl || '', ext);
       }
     } catch (e) {}
@@ -1611,9 +1642,20 @@
   }
   installPassiveObserverOnWindow(window);
 
+  function normalizeExposureApiUrl(raw) {
+    var trimmed = raw ? String(raw).trim() : '';
+    if (!trimmed) return '';
+    if (trimmed.charAt(0) === '/') {
+      var dOrigin = dashOrigin();
+      if (dOrigin) return dOrigin + trimmed;
+    }
+    return trimmed;
+  }
+
   function isValidExposureUrl(u) {
-    if (!u || typeof u !== 'string') return false;
-    return /^https:\/\//i.test(u.trim()) || /^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(u.trim());
+    var normalized = normalizeExposureApiUrl(u);
+    if (!normalized) return false;
+    return /^https:\/\//i.test(normalized) || /^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(normalized);
   }
 
   // ---------- read page ----------
@@ -1624,11 +1666,22 @@
     var role = getTabRole();
     var em = rt.emitterFeed && (nowMs - rt.emitterFeed.ts <= 15000) ? rt.emitterFeed : null;
     var nf = rt.netFeed && (nowMs - rt.netFeed.ts <= 15000) ? rt.netFeed : null;
+    var apiFeed = rt.exposureApiFeed && (nowMs - rt.exposureApiFeed.ts <= 15000) ? rt.exposureApiFeed : null;
+    var nfMeta = rt.netMetaFeed && (nowMs - rt.netMetaFeed.ts <= 15000) ? rt.netMetaFeed : null;
     var adm = null;
     if (role === 'game') {
       var bcFeed = parseSharedExposure(rt.adminSharedFeed, nowMs);
       var gmFeed = parseSharedExposure(sharedExposure(true), nowMs);
       adm = bcFeed && (!gmFeed || bcFeed.ts >= gmFeed.ts) ? bcFeed : gmFeed;
+    }
+
+    function mergeMeta(src) {
+      if (!src) return;
+      if (out.timer == null && src.timer != null) out.timer = src.timer;
+      if (out.roundRaw == null && src.roundId != null) out.roundRaw = src.roundId;
+      if (out.balance == null && src.balance != null) out.balance = src.balance;
+      if (!out.dragonCard && src.dragonCard) out.dragonCard = src.dragonCard;
+      if (!out.tigerCard && src.tigerCard) out.tigerCard = src.tigerCard;
     }
 
     out.timer = parseTimer(txt('timer'));
@@ -1645,50 +1698,39 @@
       out.dragon = em.dragonTotal;
       out.tiger = em.tigerTotal;
       if (em.tieTotal != null) out.tie = em.tieTotal;
-      if (out.timer == null && em.timer != null) out.timer = em.timer;
-      if (out.roundRaw == null && em.roundId != null) out.roundRaw = em.roundId;
-      if (out.balance == null && em.balance != null) out.balance = em.balance;
-      if (!out.dragonCard && em.dragonCard) out.dragonCard = em.dragonCard;
-      if (!out.tigerCard && em.tigerCard) out.tigerCard = em.tigerCard;
+      mergeMeta(em);
+      mergeMeta(nfMeta);
     } else if (nf && nf.hasTotals) {
       out.totalsSource = 'exposure_api';
       out.dragon = nf.dragonTotal;
       out.tiger = nf.tigerTotal;
       if (nf.tieTotal != null) out.tie = nf.tieTotal;
-      if (out.timer == null && nf.timer != null) out.timer = nf.timer;
-      if (out.roundRaw == null && nf.roundId != null) out.roundRaw = nf.roundId;
-      if (out.balance == null && nf.balance != null) out.balance = nf.balance;
-      if (!out.dragonCard && nf.dragonCard) out.dragonCard = nf.dragonCard;
-      if (!out.tigerCard && nf.tigerCard) out.tigerCard = nf.tigerCard;
+      mergeMeta(nf);
+      mergeMeta(nfMeta);
+    } else if (apiFeed && apiFeed.hasTotals) {
+      out.totalsSource = 'exposure_api';
+      out.dragon = apiFeed.dragonTotal;
+      out.tiger = apiFeed.tigerTotal;
+      if (apiFeed.tieTotal != null) out.tie = apiFeed.tieTotal;
+      mergeMeta(apiFeed);
+      mergeMeta(nfMeta);
     } else if (adm && adm.hasTotals) {
       out.totalsSource = 'exposure_api';
       out.adminBridgeOrigin = adm.sourceOrigin || 'admin_tab';
       out.dragon = adm.dragonTotal;
       out.tiger = adm.tigerTotal;
       if (adm.tieTotal != null) out.tie = adm.tieTotal;
-      if (out.timer == null && adm.timer != null) out.timer = adm.timer;
-      if (out.roundRaw == null && adm.roundId != null) out.roundRaw = adm.roundId;
-      if (nf) {
-        if (out.timer == null && nf.timer != null) out.timer = nf.timer;
-        if (out.roundRaw == null && nf.roundId != null) out.roundRaw = nf.roundId;
-        if (out.balance == null && nf.balance != null) out.balance = nf.balance;
-        if (!out.dragonCard && nf.dragonCard) out.dragonCard = nf.dragonCard;
-        if (!out.tigerCard && nf.tigerCard) out.tigerCard = nf.tigerCard;
-      }
+      mergeMeta(adm);
+      mergeMeta(nfMeta);
     } else if (out.dragon != null && out.tiger != null) {
       out.totalsSource = 'dom';
+      mergeMeta(nfMeta);
     } else {
       out.totalsSource = 'none';
-      if (nf) {
-        if (out.timer == null && nf.timer != null) out.timer = nf.timer;
-        if (out.roundRaw == null && nf.roundId != null) out.roundRaw = nf.roundId;
-        if (out.balance == null && nf.balance != null) out.balance = nf.balance;
-        if (!out.dragonCard && nf.dragonCard) out.dragonCard = nf.dragonCard;
-        if (!out.tigerCard && nf.tigerCard) out.tigerCard = nf.tigerCard;
-        if (nf.hasOddsOnly) {
-          out.oddsOnlyDetected = true;
-          out.detectedOdds = nf.detectedOdds;
-        }
+      mergeMeta(nfMeta);
+      if (nfMeta && nfMeta.hasOddsOnly) {
+        out.oddsOnlyDetected = true;
+        out.detectedOdds = nfMeta.detectedOdds;
       }
       if (!out.oddsOnlyDetected) {
         var docs = getAccessibleDocs();
@@ -2130,9 +2172,12 @@
     el.querySelector('[data-a=save]').onclick = function () {
       var u = el.querySelector('[data-f=dashboardUrl]').value.trim();
       if (u && !/^https:\/\//i.test(u) && !/^http:\/\/(localhost|127\.0\.0\.1)/i.test(u)) { el.querySelector('[data-k=test]').textContent = 'Dashboard URL must be https (or localhost).'; return; }
-      var exU = el.querySelector('[data-f=exposureApiUrl]').value.trim();
+      cfg.dashboardUrl = u;
+      var rawExU = el.querySelector('[data-f=exposureApiUrl]').value.trim();
+      var exU = normalizeExposureApiUrl(rawExU);
       if (exU && !isValidExposureUrl(exU)) { el.querySelector('[data-k=test]').textContent = 'Exposure API URL must be https (or localhost).'; return; }
-      cfg.dashboardUrl = u; cfg.exposureApiUrl = exU; cfg.chips = el.querySelector('[data-f=chips]').value;
+      el.querySelector('[data-f=exposureApiUrl]').value = exU;
+      cfg.exposureApiUrl = exU; cfg.chips = el.querySelector('[data-f=chips]').value;
       cfg.login = {enabled: el.querySelector('[data-l=enabled]').checked, user: el.querySelector('[data-l=user]').value.trim().slice(0, 120), pass: el.querySelector('[data-l=pass]').value.slice(0, 200)};
       Array.prototype.forEach.call(el.querySelectorAll('input[data-g]'), function (i) { cfg[i.getAttribute('data-g')][i.getAttribute('data-f')] = i.value.trim(); });
       save(); buildDash(); render(true); el.querySelector('[data-k=test]').textContent = 'Saved.';
@@ -2213,6 +2258,9 @@
       ['dragonBtn', 'tigerBtn', 'tieBtn'].forEach(function (k) {
         if (!cfg.bet[k]) missMain.push({group: 'bet', key: k, label: k});
       });
+      if (!cfg.bet.amountInput && !cfg.chips) {
+        missMain.push({group: 'bet', key: 'amountInput', label: 'amountInput'});
+      }
       var missSide = [];
       SIDE_SPECS.forEach(function (sp) {
         if (!cfg.sideSel[sp.key]) missSide.push({group: 'side', key: sp.key, label: sp.label});
@@ -2501,8 +2549,9 @@
     } catch (e) {}
   }
   setInterval(function () {
-    var pollUrl = isValidExposureUrl(cfg.exposureApiUrl)
-      ? cfg.exposureApiUrl.trim()
+    var normalizedCfgEx = normalizeExposureApiUrl(cfg.exposureApiUrl);
+    var pollUrl = isValidExposureUrl(normalizedCfgEx)
+      ? normalizedCfgEx
       : (getTabRole() === 'game' && dashOrigin() ? dashOrigin() + '/api/exposure/live' : '');
     if (pollUrl) {
       fetch(pollUrl, {method: 'GET', cache: 'no-store'})

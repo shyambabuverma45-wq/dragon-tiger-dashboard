@@ -795,6 +795,7 @@ export function createLiveSetupWizard(
               <div class="wiz-input-row" style="margin:6px 0">
                 <input type="text" class="text-input mono" readonly data-wiz="exposureLiveUrlInput" aria-label="Exposure Live API URL" />
                 <button type="button" class="btn btn-accent btn-xs" data-wiz="copyExposureUrlBtn">Copy API URL</button>
+                <button type="button" class="btn btn-outline btn-xs" data-wiz="refreshExposureBtn">जाँचें</button>
               </div>
               <div class="state-box" data-wiz="exposureRelayStatus" role="status">Exposure API स्थिति: अभी कोई push नहीं आया (केवल असली totals से सक्रिय होगा)।</div>
               <p class="panel-sub" style="margin-top:6px"><strong>3. Direct Code (HBBEmitter):</strong> साइट के बैकएंड/फ़्रंटएंड कोड से सीधे डैशबोर्ड को totals भेजें:</p>
@@ -890,10 +891,12 @@ export function createLiveSetupWizard(
   const totalsSourceBadge = q('totalsSourceBadge');
   const exposureLiveUrlInput = q<HTMLInputElement>('exposureLiveUrlInput');
   const copyExposureUrlBtn = q<HTMLButtonElement>('copyExposureUrlBtn');
+  const refreshExposureBtn = q<HTMLButtonElement>('refreshExposureBtn');
   const exposureRelayStatus = q('exposureRelayStatus');
   const copyWizEmitterBtn = q<HTMLButtonElement>('copyWizEmitterBtn');
   const copyWizSnippetBtn = q<HTMLButtonElement>('copyWizSnippetBtn');
   const emitterCopyMsg = q('emitterCopyMsg');
+  let lastExposurePollAt = 0;
   const dryRunProgress = q<HTMLProgressElement>('dryRunProgress');
   const refreshHealthBtn = q<HTMLButtonElement>('refreshHealthBtn');
   const preflightList = q('preflightList');
@@ -1068,6 +1071,11 @@ export function createLiveSetupWizard(
           : 'badge-conn-idle'
         : 'badge-conn-ok'
     }`;
+
+    if (evalRes.totalsSource !== 'dom' && Date.now() - lastExposurePollAt >= 4000) {
+      lastExposurePollAt = Date.now();
+      void refreshExposureStatus();
+    }
 
     autoSetupChecklist.innerHTML = evalRes.autoSetupItems
       .map((item) => {
@@ -1384,17 +1392,33 @@ export function createLiveSetupWizard(
     );
   });
 
+  const resolveAbsoluteWizardApiUrl = (routePath: string): string => {
+    const built = buildWizardApiUrl(routePath, opts.apiBase);
+    if (/^https?:\/\//i.test(built)) return built;
+    if (typeof window !== 'undefined' && /^https?:\/\//i.test(window.location.origin)) {
+      try {
+        return new URL(built, window.location.origin).toString();
+      } catch {
+        return `${window.location.origin}${built.startsWith('/') ? '' : '/'}${built}`;
+      }
+    }
+    return built;
+  };
+
   if (exposureLiveUrlInput) {
-    exposureLiveUrlInput.value = buildWizardApiUrl('/api/exposure/live', opts.apiBase);
+    exposureLiveUrlInput.value = resolveAbsoluteWizardApiUrl('/api/exposure/live');
   }
   copyExposureUrlBtn?.addEventListener('click', () => {
     void copyTextSafe(exposureLiveUrlInput.value).then((ok) =>
       showBox(
         emitterCopyMsg,
-        ok ? 'Exposure API URL कॉपी हो गया — इसे HBB Mobile → Setup → Exposure API URL में पेस्ट करें।' : 'URL मैन्युअल कॉपी करें।',
+        ok ? `Exposure API URL कॉपी हो गया (${exposureLiveUrlInput.value}) — इसे HBB Mobile → Setup → Exposure API URL में पेस्ट करें।` : 'URL मैन्युअल कॉपी करें।',
         !ok
       )
     );
+  });
+  refreshExposureBtn?.addEventListener('click', () => {
+    void refreshExposureStatus();
   });
 
   refreshHealthBtn.addEventListener('click', () => {
@@ -1545,9 +1569,13 @@ export function createLiveSetupWizard(
         ageMs?: number | null;
       };
       if (exposureRelayStatus) {
-        exposureRelayStatus.textContent = data.hasTotals
-          ? `Exposure API सक्रिय (${data.roundId || 'LIVE'}): Dragon ${data.dragonTotal} | Tiger ${data.tigerTotal} (${Math.round((data.ageMs || 0) / 1000)}s पहले)`
-          : 'Exposure API स्थिति: अभी कोई push नहीं आया (केवल असली totals से सक्रिय होगा)।';
+        if (data.hasTotals) {
+          exposureRelayStatus.textContent = `Exposure API सक्रिय (${data.roundId || 'LIVE'}): Dragon ${data.dragonTotal} | Tiger ${data.tigerTotal} (${Math.round((data.ageMs || 0) / 1000)}s पहले)`;
+          exposureRelayStatus.className = 'state-box wiz-item-ok';
+        } else {
+          exposureRelayStatus.textContent = `Exposure API स्थिति: अभी कोई push नहीं आया। Push URL: ${resolveAbsoluteWizardApiUrl('/api/exposure/push')}`;
+          exposureRelayStatus.className = 'state-box';
+        }
       }
     } catch {
       // Ignore transient status poll error

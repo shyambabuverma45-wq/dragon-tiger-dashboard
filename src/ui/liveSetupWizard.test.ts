@@ -681,9 +681,9 @@ test('Wizard Step 4 explains odds-only customer page, keeps Step 7 locked until 
     assert.ok(oddsNotice.classList.contains('hidden'));
     assert.equal(sourceBadge.textContent, 'Source: HBBEmitter');
 
-    // Step 4 Exposure Relay URL input shows /api/exposure/live and Step 1 adminSiteInput appends ?admin=
+    // Step 4 Exposure Relay URL input shows full https://.../api/exposure/live URL and Step 1 adminSiteInput appends ?admin=
     const exposureLiveInput = mount.querySelector<HTMLInputElement>('[data-wiz="exposureLiveUrlInput"]')!;
-    assert.match(exposureLiveInput.value, /\/api\/exposure\/live$/);
+    assert.equal(exposureLiveInput.value, 'https://dash.example.com/api/exposure/live');
 
     const adminInput = mount.querySelector<HTMLInputElement>('[data-wiz="adminSiteInput"]')!;
     const downloadLink = mount.querySelector<HTMLAnchorElement>('[data-wiz="downloadLink"]')!;

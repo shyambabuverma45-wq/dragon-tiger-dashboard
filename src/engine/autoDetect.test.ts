@@ -472,4 +472,30 @@ test('parseSharedExposure validates Admin Panel cross-tab exposure JSON and reje
   );
 });
 
+test('autoDetect finds exchange +100/1k/5k stake buttons and betslip number input', () => {
+  const docChips = page(`
+    <div class="countdown">12</div>
+    <header><span>Balance:</span><span>5000</span></header>
+    <div class="bet-box"><span>Dragon</span><span class="odds">1.95</span></div>
+    <div class="bet-box"><span>Tiger</span><span class="odds">1.95</span></div>
+    <div class="quick-stakes">
+      <button>+100</button><button>+500</button><button>1k</button><button>5k</button>
+    </div>
+  `);
+  const rChips = core.autoDetect(docChips);
+  const parsedChips = JSON.parse(rChips.chips) as Record<string, string>;
+  assert.equal(parsedChips['100'] !== undefined, true);
+  assert.equal(parsedChips['500'] !== undefined, true);
+  assert.equal(parsedChips['1000'] !== undefined, true);
+  assert.equal(parsedChips['5000'] !== undefined, true);
+
+  const docSlip = page(`
+    <div class="countdown">12</div>
+    <header><span>Balance:</span><span>5000</span></header>
+    <div class="bet-slip"><input type="number" placeholder="0" /></div>
+  `);
+  const rSlip = core.autoDetect(docSlip);
+  assert.ok(rSlip.bet.amountInput);
+});
+
 
