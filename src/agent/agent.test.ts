@@ -976,6 +976,39 @@ test('ProviderCircuitBreakerMonitor transitions closed -> open -> half_open -> c
   }
 });
 
+test('without API keys the agent reports "not configured" and never returns a canned answer', async () => {
+  const keys = ['GEMINI_API_KEY', 'OPENAI_API_KEY'] as const;
+  const prev = keys.map((k) => process.env[k]);
+  try {
+    for (const k of keys) delete process.env[k];
+    assert.deepEqual(getProviderStatuses().map((p) => p.configured), [false, false]);
+    const monitor = new ProviderCircuitBreakerMonitor();
+    for (const [provider, message] of [
+      ['gemini', /GEMINI_API_KEY is not configured/],
+      ['openai-compatible', /OPENAI_API_KEY is not configured/],
+    ] as const) {
+      let streamed = '';
+      await assert.rejects(
+        new ResilientProviderRouter({monitor}).executeTurn({
+          primaryProvider: provider,
+          primaryModel: 'any',
+          request: {systemInstruction: 's', turns: [{role: 'user', text: 'hi'}], tools: [], thinkingDepth: 'low'},
+          onDelta: (c) => (streamed += c),
+        }),
+        message
+      );
+      assert.equal(streamed, '');
+    }
+    process.env.GEMINI_API_KEY = 'test-key';
+    assert.deepEqual(getProviderStatuses().map((p) => p.configured), [true, false]);
+  } finally {
+    keys.forEach((k, i) => {
+      if (prev[i] === undefined) delete process.env[k];
+      else process.env[k] = prev[i];
+    });
+  }
+});
+
 test('Background task preserves completed tools on summary 503 failure and retry-summary finishes WITHOUT re-executing tools', async () => {
   const root = createTempWorkspace();
   const prevGeminiKey = process.env.GEMINI_API_KEY;
