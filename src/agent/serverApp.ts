@@ -19,6 +19,7 @@ import {
   verifySessionToken,
 } from './bridgeChannel.ts';
 import {buildInstallScript} from './installScript.ts';
+import {ExposureRelayStore} from './exposureRelay.ts';
 import {AgentOrchestrator} from './orchestrator.ts';
 import {ProjectMemoryStore} from './projectMemory.ts';
 import {providerCircuitMonitor} from './providerResilience.ts';
@@ -38,6 +39,7 @@ export interface AgentServerContext {
   tasks: AutonomousTaskManager;
   orchestrator: AgentOrchestrator;
   setup: SetupRouterContext;
+  exposureRelay: ExposureRelayStore;
 }
 
 const FULLY_FUNCTIONAL_RULES = [
@@ -208,6 +210,9 @@ export function createAgentExpressApp(opts?: {
     workspaceRoot,
     validateOrigin: validateSessionOrigin,
   });
+  const exposureRelay = new ExposureRelayStore({
+    dataDir: path.join(workspaceRoot, opts?.dataSubDir || '.agent-data'),
+  });
 
   const app = express();
   app.set('trust proxy', true);
@@ -243,8 +248,124 @@ export function createAgentExpressApp(opts?: {
   app.use('/api/setup', setup.router);
   registerOpenClawRoutes(app, () => memory.getSnapshot(), orchestrator);
 
+  const isAllowedExposureCorsOrigin = (rawOrigin: string | undefined): string => {
+    if (!rawOrigin || rawOrigin.includes('*') || rawOrigin === 'null') return '';
+    try {
+      const parsed = new URL(rawOrigin.trim());
+      if (parsed.protocol === 'https:') return parsed.origin;
+      if (
+        parsed.protocol === 'http:' &&
+        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+      ) {
+        return parsed.origin;
+      }
+      return '';
+    } catch {
+      return '';
+    }
+  };
+
+  const getAuthenticatedSetupOperator = (req: Request) => {
+    const cookieHeader = req.headers.cookie || '';
+    const match = cookieHeader.match(/(?:^|;\s*)hbb_setup_sid=([^;]+)/);
+    if (!match) return null;
+    let sid = match[1];
+    try {
+      sid = decodeURIComponent(sid);
+    } catch {
+      // ignore malformed URI sequence
+    }
+    const sess = setupDb.getSession(sid);
+    if (!sess) return null;
+    if (sess.user.role !== 'master_admin' && sess.user.role !== 'operator') return null;
+    return sess;
+  };
+
+  app.options('/api/exposure/live', (req, res) => {
+    const allowedOrigin = isAllowedExposureCorsOrigin(req.get('origin'));
+    if (allowedOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(204).end();
+  });
+
+  app.get('/api/exposure/live', (req, res) => {
+    const allowedOrigin = isAllowedExposureCorsOrigin(req.get('origin'));
+    if (allowedOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+      res.setHeader('Vary', 'Origin');
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(exposureRelay.getLivePayload());
+  });
+
+  app.get('/api/exposure/status', (req, res) => {
+    const check = validateSessionOrigin(req);
+    if (!check.ok) {
+      res.status(403).json({error: check.reason, code: 'FORBIDDEN_ORIGIN'});
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    const sess = getAuthenticatedSetupOperator(req);
+    const live = exposureRelay.getLivePayload();
+    res.json({
+      ok: true,
+      livePath: '/api/exposure/live',
+      pushPath: '/api/exposure/push',
+      hasTotals: live.hasTotals,
+      dragonTotal: live.dragonTotal,
+      tigerTotal: live.tigerTotal,
+      tieTotal: live.tieTotal,
+      roundId: live.roundId,
+      ageMs: live.ageMs,
+      authenticated: Boolean(sess),
+      ...(sess ? {ingestToken: exposureRelay.getIngestToken()} : {}),
+    });
+  });
+
+  app.post('/api/exposure/push', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const headerKey = req.get('x-hbb-exposure-key')?.trim();
+    const authHeader = req.get('authorization')?.trim() || '';
+    const bearerKey = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+    const tokenOk =
+      exposureRelay.verifyToken(headerKey) || exposureRelay.verifyToken(bearerKey);
+
+    let pushedBy = 'exposure_key';
+    if (!tokenOk) {
+      const originCheck = validateSessionOrigin(req);
+      const sess = getAuthenticatedSetupOperator(req);
+      const csrf = req.get('x-csrf-token')?.trim() || '';
+      if (!originCheck.ok || !sess || !csrf || csrf !== sess.csrfToken) {
+        res.status(401).json({
+          error: 'Valid X-HBB-Exposure-Key or authenticated Setup Center operator session required.',
+          code: 'EXPOSURE_AUTH_REQUIRED',
+        });
+        return;
+      }
+      pushedBy = `operator:${sess.user.username}`;
+    }
+
+    const result = exposureRelay.pushTotals(req.body, pushedBy);
+    if (!result.ok) {
+      res.status(400).json({ok: false, error: result.error});
+      return;
+    }
+    res.json({
+      ok: true,
+      live: exposureRelay.getLivePayload(),
+    });
+  });
+
   const serveInstallUserscript = (req: Request, res: Response) => {
     const site = typeof req.query.site === 'string' ? req.query.site : '';
+    const admin = typeof req.query.admin === 'string' ? req.query.admin : '';
     const publicScriptPath = path.join(workspaceRoot, 'public', 'hbb-mobile.user.js');
     const distScriptPath = path.join(workspaceRoot, 'dist', 'hbb-mobile.user.js');
     const scriptPath = fs.existsSync(publicScriptPath)
@@ -265,7 +386,7 @@ export function createAgentExpressApp(opts?: {
     const proto = rawProto === 'https' || rawProto === 'http' ? rawProto : 'https';
     const dashboardOrigin = `${proto}://${rawHost}`;
 
-    const built = buildInstallScript(baseScript, site, dashboardOrigin);
+    const built = buildInstallScript(baseScript, site, dashboardOrigin, admin);
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
@@ -869,7 +990,7 @@ export function createAgentExpressApp(opts?: {
     res.status(404).json({error: 'API route not found.'});
   });
 
-  return {app, memory, bridge, tools, tasks, orchestrator, setup};
+  return {app, memory, bridge, tools, tasks, orchestrator, setup, exposureRelay};
 }
 
 function resolveServerPort(explicitPort?: number): number {

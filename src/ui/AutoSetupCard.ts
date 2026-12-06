@@ -175,10 +175,14 @@ export function buildInstallEndpoint(
   baseOrigin: string,
   validSiteOrigin: string,
   forDownload: boolean,
-  apiBaseOverride?: string
+  apiBaseOverride?: string,
+  validAdminOrigin?: string
 ): string {
   const dl = forDownload ? '&download=1' : '';
-  const pathAndQuery = `/api/install/hbb.user.js?site=${encodeURIComponent(validSiteOrigin)}${dl}`;
+  const adm = validAdminOrigin && validAdminOrigin !== validSiteOrigin
+    ? `&admin=${encodeURIComponent(validAdminOrigin)}`
+    : '';
+  const pathAndQuery = `/api/install/hbb.user.js?site=${encodeURIComponent(validSiteOrigin)}${adm}${dl}`;
   const envOrOverride = buildWizardApiUrl(pathAndQuery, apiBaseOverride);
   if (/^https?:\/\//i.test(envOrOverride)) {
     return envOrOverride;
@@ -187,8 +191,12 @@ export function buildInstallEndpoint(
   return `${origin}${pathAndQuery}`;
 }
 
-export function buildBookmarkletCode(baseOrigin: string, validSiteOrigin: string): string {
-  const sourceUrl = buildInstallEndpoint(baseOrigin, validSiteOrigin, false);
+export function buildBookmarkletCode(
+  baseOrigin: string,
+  validSiteOrigin: string,
+  validAdminOrigin?: string
+): string {
+  const sourceUrl = buildInstallEndpoint(baseOrigin, validSiteOrigin, false, undefined, validAdminOrigin);
   return `javascript:(function(){var s=document.createElement('script');s.src=${JSON.stringify(sourceUrl)}+'&t='+Date.now();(document.head||document.documentElement).appendChild(s);})();`;
 }
 

@@ -32,6 +32,7 @@ export type WizardStepStatus = 'done' | 'pending' | 'warn';
 
 export interface LiveWizardPersistedState {
   siteOrigin: string;
+  adminSiteOrigin?: string;
   dryRunRoundsCompleted: number;
   acknowledgedSteps: {
     step2Installed: boolean;
@@ -95,6 +96,7 @@ export interface LiveSetupWizardController {
 function defaultPersistedState(): LiveWizardPersistedState {
   return {
     siteOrigin: '',
+    adminSiteOrigin: '',
     dryRunRoundsCompleted: 0,
     acknowledgedSteps: {
       step2Installed: false,
@@ -108,6 +110,8 @@ function sanitizePersistedState(raw: unknown): LiveWizardPersistedState {
   const obj = raw as Record<string, unknown>;
   const rawOrigin = typeof obj.siteOrigin === 'string' ? obj.siteOrigin : '';
   const validOrigin = getValidSiteOrigin(rawOrigin);
+  const rawAdminOrigin = typeof obj.adminSiteOrigin === 'string' ? obj.adminSiteOrigin : '';
+  const validAdminOrigin = getValidSiteOrigin(rawAdminOrigin);
   const rawRounds =
     typeof obj.dryRunRoundsCompleted === 'number' && Number.isFinite(obj.dryRunRoundsCompleted)
       ? Math.max(0, Math.min(10000, Math.floor(obj.dryRunRoundsCompleted)))
@@ -118,6 +122,7 @@ function sanitizePersistedState(raw: unknown): LiveWizardPersistedState {
       : {};
   return {
     siteOrigin: validOrigin,
+    adminSiteOrigin: validAdminOrigin,
     dryRunRoundsCompleted: rawRounds,
     acknowledgedSteps: {
       step2Installed: ackRaw.step2Installed === true,
@@ -152,6 +157,8 @@ export function saveWizardState(
   // Strict field whitelist — passwords, IDs, tokens, secrets, and encryption keys are NEVER saved.
   const merged = sanitizePersistedState({
     siteOrigin: 'siteOrigin' in partial ? partial.siteOrigin : current.siteOrigin,
+    adminSiteOrigin:
+      'adminSiteOrigin' in partial ? partial.adminSiteOrigin : current.adminSiteOrigin,
     dryRunRoundsCompleted:
       'dryRunRoundsCompleted' in partial
         ? partial.dryRunRoundsCompleted
@@ -687,6 +694,9 @@ export function createLiveSetupWizard(
               <input type="url" class="text-input" placeholder="${DEFAULT_SITE_ORIGIN}" autocomplete="off" data-wiz="siteInput" aria-label="आपकी गेम साइट का पता" />
               <button type="button" class="btn btn-accent wiz-touch-btn" data-wiz="saveSiteBtn">सेव करें और लॉक करें</button>
             </div>
+            <div class="wiz-input-row" style="margin-top:6px">
+              <input type="url" class="text-input" placeholder="वैकल्पिक: Admin / Exposure Panel URL (जैसे https://admin.up365.pro)" autocomplete="off" data-wiz="adminSiteInput" aria-label="वैकल्पिक Admin Panel का पता" />
+            </div>
             <div class="state-box hidden" data-wiz="siteMsg" role="status"></div>
           </div>
         </details>
@@ -774,10 +784,20 @@ export function createLiveSetupWizard(
             <div class="wiz-checklist-grid" data-wiz="autoSetupChecklist"></div>
             <details class="setup-box" data-wiz="emitterBridgeBox">
               <summary class="setup-inline-bar">
-                <strong>Backend HBBEmitter / Exposure API (जब कुल दांव कोड या API से मिलें)</strong>
+                <strong>Backend HBBEmitter / Exposure API / Admin Tab Bridge (असली कुल दांव के लिए)</strong>
                 <span class="badge badge-conn-idle" data-wiz="totalsSourceBadge">Source: Wait</span>
               </summary>
-              <p class="panel-sub">जब साइट के बैकएंड सोर्स कोड या गेम प्रोवाइडर के Exposure API से Dragon/Tiger के कुल दांव मिलें, तो <code>HBBEmitter</code> से सीधे डैशबोर्ड को भेजें:</p>
+              <p class="panel-sub">LIVE मोड अनलॉक करने के लिए नीचे 3 में से किसी एक तरीके से असली Dragon/Tiger कुल दांव जोड़ें:</p>
+              <ol class="embed-steps">
+                <li><strong>Admin Panel Tab Bridge:</strong> अपने Admin/Exposure पैनल वाले टैब में HBB → Setup → <b>Admin / Exposure Panel</b> चुनें (उसी ब्राउज़र के Game टैब में totals अपने-आप आ जाएँगे)।</li>
+                <li><strong>Exposure Relay API:</strong> इस सर्वर का लाइव GET एंडपॉइंट HBB Setup के <code>Exposure API URL</code> में डालें, और अपने बैकएंड/API से <code>POST /api/exposure/push</code> पर असली totals भेजें:</li>
+              </ol>
+              <div class="wiz-input-row" style="margin:6px 0">
+                <input type="text" class="text-input mono" readonly data-wiz="exposureLiveUrlInput" aria-label="Exposure Live API URL" />
+                <button type="button" class="btn btn-accent btn-xs" data-wiz="copyExposureUrlBtn">Copy API URL</button>
+              </div>
+              <div class="state-box" data-wiz="exposureRelayStatus" role="status">Exposure API स्थिति: अभी कोई push नहीं आया (केवल असली totals से सक्रिय होगा)।</div>
+              <p class="panel-sub" style="margin-top:6px"><strong>3. Direct Code (HBBEmitter):</strong> साइट के बैकएंड/फ़्रंटएंड कोड से सीधे डैशबोर्ड को totals भेजें:</p>
               <div class="control-cluster">
                 <button type="button" class="btn btn-accent btn-xs" data-wiz="copyWizEmitterBtn">Copy HBBEmitter.js</button>
                 <button type="button" class="btn btn-outline btn-xs" data-wiz="copyWizSnippetBtn">Copy Integration Snippet</button>
@@ -845,6 +865,7 @@ export function createLiveSetupWizard(
   const progressBadge = q('progressBadge');
   const overallProgress = q<HTMLProgressElement>('overallProgress');
   const siteInput = q<HTMLInputElement>('siteInput');
+  const adminSiteInput = q<HTMLInputElement>('adminSiteInput');
   const saveSiteBtn = q<HTMLButtonElement>('saveSiteBtn');
   const siteMsg = q('siteMsg');
 
@@ -867,6 +888,9 @@ export function createLiveSetupWizard(
   const autoSetupChecklist = q('autoSetupChecklist');
   const emitterBridgeBox = q<HTMLDetailsElement>('emitterBridgeBox');
   const totalsSourceBadge = q('totalsSourceBadge');
+  const exposureLiveUrlInput = q<HTMLInputElement>('exposureLiveUrlInput');
+  const copyExposureUrlBtn = q<HTMLButtonElement>('copyExposureUrlBtn');
+  const exposureRelayStatus = q('exposureRelayStatus');
   const copyWizEmitterBtn = q<HTMLButtonElement>('copyWizEmitterBtn');
   const copyWizSnippetBtn = q<HTMLButtonElement>('copyWizSnippetBtn');
   const emitterCopyMsg = q('emitterCopyMsg');
@@ -885,17 +909,21 @@ export function createLiveSetupWizard(
     box.className = `state-box${isError ? ' state-error' : ''}`;
   };
 
+  const getCurrentAdminOrigin = (): string =>
+    getValidSiteOrigin(adminSiteInput?.value || persisted.adminSiteOrigin || '');
+
   const syncStep2Links = (rawOrigin: string) => {
     const valid = getValidSiteOrigin(rawOrigin);
+    const validAdmin = getCurrentAdminOrigin();
     installBtn.disabled = !valid;
     showScriptBtn.disabled = !valid;
     if (valid) {
       const originBase = typeof window !== 'undefined' ? window.location.origin : '';
-      downloadLink.href = buildInstallEndpoint(originBase, valid, true);
+      downloadLink.href = buildInstallEndpoint(originBase, valid, true, opts.apiBase, validAdmin);
       downloadLink.setAttribute('download', 'hbb-my-site.user.js');
       downloadLink.removeAttribute('aria-disabled');
       downloadLink.removeAttribute('tabindex');
-      currentBookmarklet = buildBookmarkletCode(originBase, valid);
+      currentBookmarklet = buildBookmarkletCode(originBase, valid, validAdmin);
       bookmarkletInput.value = currentBookmarklet;
       copyBookmarkletBtn.disabled = false;
     } else {
@@ -910,8 +938,10 @@ export function createLiveSetupWizard(
 
   const fetchScriptSource = async (validOrigin: string): Promise<string> => {
     const originBase = typeof window !== 'undefined' ? window.location.origin : '';
-    const primaryEndpoint = buildInstallEndpoint(originBase, validOrigin, false, opts.apiBase);
-    const legacyEndpoint = `${originBase}/install/hbb.user.js?site=${encodeURIComponent(validOrigin)}`;
+    const validAdmin = getCurrentAdminOrigin();
+    const primaryEndpoint = buildInstallEndpoint(originBase, validOrigin, false, opts.apiBase, validAdmin);
+    const adminParam = validAdmin && validAdmin !== validOrigin ? `&admin=${encodeURIComponent(validAdmin)}` : '';
+    const legacyEndpoint = `${originBase}/install/hbb.user.js?site=${encodeURIComponent(validOrigin)}${adminParam}`;
     for (const endpoint of [primaryEndpoint, legacyEndpoint]) {
       try {
         const res = await fetch(endpoint);
@@ -925,7 +955,7 @@ export function createLiveSetupWizard(
     }
     const baseRes = await fetch('/hbb-mobile.user.js');
     if (!baseRes.ok) throw new Error(`HTTP ${baseRes.status}`);
-    const built = buildPersonalizedScript(await baseRes.text(), validOrigin, dashOrigin);
+    const built = buildPersonalizedScript(await baseRes.text(), validOrigin, dashOrigin, validAdmin);
     if (!built.ok) throw new Error(built.error);
     return built.script;
   };
@@ -1212,14 +1242,22 @@ export function createLiveSetupWizard(
       syncStep2Links('');
       return;
     }
+    const rawAdmin = adminSiteInput.value.trim();
+    const validAdmin = rawAdmin ? getValidSiteOrigin(rawAdmin) : '';
+    if (rawAdmin && !validAdmin) {
+      showBox(siteMsg, `Admin URL अमान्य है: ${getSiteValidationError(rawAdmin)}`, true);
+      return;
+    }
     siteInput.value = valid;
-    persisted = saveWizardState({siteOrigin: valid});
+    adminSiteInput.value = validAdmin;
+    cachedScript = '';
+    persisted = saveWizardState({siteOrigin: valid, adminSiteOrigin: validAdmin});
     const locked = lockSiteOrigin(valid);
     syncStep2Links(valid);
     showBox(
       siteMsg,
       locked
-        ? `साइट ${valid} सेव व लॉक हो गई। अब चरण 2 से Userscript जोड़ें।`
+        ? `साइट ${valid}${validAdmin ? ` (+ Admin ${validAdmin})` : ''} सेव व लॉक हो गई। अब चरण 2 से Userscript जोड़ें।`
         : 'साइट लॉक करने में समस्या आई। कृपया पूरा https:// पता जाँचें।',
       !locked
     );
@@ -1227,7 +1265,13 @@ export function createLiveSetupWizard(
   });
 
   siteInput.addEventListener('input', () => {
+    cachedScript = '';
     syncStep2Links(siteInput.value);
+  });
+
+  adminSiteInput.addEventListener('input', () => {
+    cachedScript = '';
+    syncStep2Links(siteInput.value || persisted.siteOrigin);
   });
 
   installBtn.addEventListener('click', () => {
@@ -1240,7 +1284,8 @@ export function createLiveSetupWizard(
       typeof window !== 'undefined' ? window.location.origin : '',
       valid,
       false,
-      opts.apiBase
+      opts.apiBase,
+      getCurrentAdminOrigin()
     );
     const a = document.createElement('a');
     a.href = url;
@@ -1334,6 +1379,19 @@ export function createLiveSetupWizard(
       showBox(
         emitterCopyMsg,
         ok ? 'HBBEmitter Integration Snippet कॉपी हो गया।' : 'क्लिपबोर्ड ब्लॉक है; Live → Embed Kit से कॉपी करें।',
+        !ok
+      )
+    );
+  });
+
+  if (exposureLiveUrlInput) {
+    exposureLiveUrlInput.value = buildWizardApiUrl('/api/exposure/live', opts.apiBase);
+  }
+  copyExposureUrlBtn?.addEventListener('click', () => {
+    void copyTextSafe(exposureLiveUrlInput.value).then((ok) =>
+      showBox(
+        emitterCopyMsg,
+        ok ? 'Exposure API URL कॉपी हो गया — इसे HBB Mobile → Setup → Exposure API URL में पेस्ट करें।' : 'URL मैन्युअल कॉपी करें।',
         !ok
       )
     );
@@ -1452,6 +1510,9 @@ export function createLiveSetupWizard(
   });
 
   // Restore saved site origin or pre-lock default https://up365.pro (no passwords/secrets)
+  if (persisted.adminSiteOrigin && adminSiteInput) {
+    adminSiteInput.value = persisted.adminSiteOrigin;
+  }
   const engineSnap = engine.getSnapshot();
   const existingEngineOrigin = engineSnap.live.originValid ? engineSnap.live.origin : '';
   const initialOrigin = persisted.siteOrigin || existingEngineOrigin || DEFAULT_SITE_ORIGIN;
@@ -1468,7 +1529,33 @@ export function createLiveSetupWizard(
     syncStep2Links('');
   }
 
+  const refreshExposureStatus = async () => {
+    if (opts.fetchDeploymentHealth && !opts.fetchFn) return;
+    try {
+      const res = await (opts.fetchFn ?? fetch)(
+        buildWizardApiUrl('/api/exposure/status', opts.apiBase),
+        {cache: 'no-store'}
+      );
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        hasTotals?: boolean;
+        dragonTotal?: number | null;
+        tigerTotal?: number | null;
+        roundId?: string | null;
+        ageMs?: number | null;
+      };
+      if (exposureRelayStatus) {
+        exposureRelayStatus.textContent = data.hasTotals
+          ? `Exposure API सक्रिय (${data.roundId || 'LIVE'}): Dragon ${data.dragonTotal} | Tiger ${data.tigerTotal} (${Math.round((data.ageMs || 0) / 1000)}s पहले)`
+          : 'Exposure API स्थिति: अभी कोई push नहीं आया (केवल असली totals से सक्रिय होगा)।';
+      }
+    } catch {
+      // Ignore transient status poll error
+    }
+  };
+
   void refreshServerHealth();
+  void refreshExposureStatus();
 
   return {
     update(snap: SimulationSnapshot, dryRunGuard: boolean) {

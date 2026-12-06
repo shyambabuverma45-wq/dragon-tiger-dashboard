@@ -21,6 +21,7 @@
 
   // ---------- storage (GM with localStorage fallback) ----------
   var KEY = 'hbb_mobile_v1';
+  var SHARED_EXPOSURE_KEY = 'hbb_shared_admin_exposure_v1';
   function store(get, val) {
     try {
       if (typeof GM_getValue === 'function' && get) return GM_getValue(KEY, null);
@@ -29,6 +30,18 @@
     try {
       if (get) return localStorage.getItem(KEY);
       localStorage.setItem(KEY, val);
+    } catch (e) {}
+    return null;
+  }
+  function sharedExposure(get, val) {
+    var serialized = get ? null : JSON.stringify(val);
+    try {
+      if (typeof GM_getValue === 'function' && get) return GM_getValue(SHARED_EXPOSURE_KEY, null);
+      if (typeof GM_setValue === 'function' && !get) return GM_setValue(SHARED_EXPOSURE_KEY, serialized);
+    } catch (e) {}
+    try {
+      if (get) return localStorage.getItem(SHARED_EXPOSURE_KEY);
+      localStorage.setItem(SHARED_EXPOSURE_KEY, serialized);
     } catch (e) {}
     return null;
   }
@@ -1301,6 +1314,32 @@
     return {user: userEl, pass: pw, btn: btn};
   }
 
+  function parseSharedExposure(raw, nowMs) {
+    if (!raw) return null;
+    var obj = raw;
+    if (typeof raw === 'string') {
+      try { obj = JSON.parse(raw); } catch (e) { return null; }
+    }
+    if (!obj || typeof obj !== 'object') return null;
+    var ts = Number(obj.ts);
+    var refNow = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
+    if (!isFinite(ts) || ts <= 0 || refNow - ts > 15000 || ts - refNow > 5000) return null;
+    var d = typeof obj.dragonTotal === 'number' ? obj.dragonTotal : parseNum(obj.dragonTotal);
+    var t = typeof obj.tigerTotal === 'number' ? obj.tigerTotal : parseNum(obj.tigerTotal);
+    if (d == null || t == null || !isFinite(d) || !isFinite(t) || d < 0 || t < 0) return null;
+    var tieVal = typeof obj.tieTotal === 'number' ? obj.tieTotal : parseNum(obj.tieTotal);
+    return {
+      ts: ts,
+      dragonTotal: d,
+      tigerTotal: t,
+      tieTotal: (tieVal != null && isFinite(tieVal) && tieVal >= 0) ? tieVal : 0,
+      roundId: obj.roundId ? String(obj.roundId).slice(0, 48) : null,
+      timer: (typeof obj.timer === 'number' && isFinite(obj.timer) && obj.timer >= 0) ? Math.floor(obj.timer) : null,
+      sourceOrigin: obj.sourceOrigin ? String(obj.sourceOrigin).slice(0, 120) : '',
+      hasTotals: true
+    };
+  }
+
   var core = {
     parseNum: parseNum,
     parseBalanceText: parseBalanceText,
@@ -1322,6 +1361,7 @@
     detectPageOddsOnly: detectPageOddsOnly,
     parseNetworkJson: parseNetworkJson,
     extractExposureFromPayload: extractExposureFromPayload,
+    parseSharedExposure: parseSharedExposure,
     findLoginForm: findLoginForm,
     cssPath: cssPath
   };
@@ -1336,7 +1376,7 @@
   var SIDE_SPECS = createSideBetSelectorConfig().concat(createExtendedSideBetSelectorConfig());
   // The dashboard Auto Setup Wizard rewrites the next line with your site and dashboard address.
   var PRESET = {dashboardUrl: '', autoSetup: false}; // __HBB_PRESET__
-  var cfg = {dashboardUrl: PRESET.dashboardUrl, presetDashboardUrl: PRESET.dashboardUrl, exposureApiUrl: '', sel: {}, bet: {}, sideSel: {}, sidePayoutSel: {}, chips: '', settings: DEFAULT_SETTINGS, login: {enabled: false, user: '', pass: ''}};
+  var cfg = {dashboardUrl: PRESET.dashboardUrl, presetDashboardUrl: PRESET.dashboardUrl, exposureApiUrl: '', tabRoles: {}, sel: {}, bet: {}, sideSel: {}, sidePayoutSel: {}, chips: '', settings: DEFAULT_SETTINGS, login: {enabled: false, user: '', pass: ''}};
   try {
     var saved = JSON.parse(store(true) || 'null');
     if (saved && typeof saved === 'object') {
@@ -1346,6 +1386,7 @@
         : String(saved.dashboardUrl || PRESET.dashboardUrl || '');
       cfg.presetDashboardUrl = String(PRESET.dashboardUrl || saved.presetDashboardUrl || '');
       cfg.exposureApiUrl = String(saved.exposureApiUrl || '');
+      cfg.tabRoles = (saved.tabRoles && typeof saved.tabRoles === 'object') ? saved.tabRoles : {};
       if (saved.login && typeof saved.login === 'object') {
         cfg.login = {enabled: saved.login.enabled === true, user: String(saved.login.user || '').slice(0, 120), pass: String(saved.login.pass || '').slice(0, 200)};
       }
@@ -1357,13 +1398,36 @@
     }
   } catch (e) {}
   function save() { store(false, JSON.stringify(cfg)); }
+  function tabRoleKey() { try { return location.origin + location.pathname; } catch (e) { return 'default'; } }
+  function getTabRole() { return cfg.tabRoles && cfg.tabRoles[tabRoleKey()] === 'admin' ? 'admin' : 'game'; }
+  function setTabRole(role) {
+    if (!cfg.tabRoles || typeof cfg.tabRoles !== 'object') cfg.tabRoles = {};
+    cfg.tabRoles[tabRoleKey()] = role === 'admin' ? 'admin' : 'game';
+    if (role === 'admin') { rt.dryRun = true; rt.running = false; }
+    save();
+  }
 
   // runtime state (never persisted: every load is STOPPED + DRY-RUN)
   var rt = {running: false, dryRun: true, killed: false, status: 'Stopped', msgs: 0, lastTimer: null, roundId: 1,
     round: {id: null, bets: 0, spent: 0, own: {Dragon: 0, Tiger: 0, Tie: 0}, staleSig: null},
     last: null, lastSide: null, busy: false, win: null, pick: null, log: [],
     netFeed: null, netProbes: [], emitterFeed: null,
+    adminSharedFeed: null, adminPublishedCount: 0,
     simRound: {id: 1, timer: 15, dragon: 4200, tiger: 6800, tie: 300}};
+  var sharedBc = null;
+  try {
+    if (typeof BroadcastChannel === 'function') {
+      sharedBc = new BroadcastChannel('hbb_admin_exposure');
+      sharedBc.onmessage = function (ev) {
+        if (ev && ev.data && ev.data.type === 'admin_exposure') {
+          var parsedBc = parseSharedExposure(ev.data.payload, Date.now());
+          if (parsedBc && getTabRole() === 'game') {
+            rt.adminSharedFeed = parsedBc;
+          }
+        }
+      };
+    }
+  } catch (e) {}
   var day = (function () {
     var k = new Date().toDateString(), d = null;
     try { d = JSON.parse(sessionStorage.getItem('hbb_day') || 'null'); } catch (e) {}
@@ -1554,11 +1618,18 @@
 
   // ---------- read page ----------
   function readPage() {
-    var out = {ok: true, hasPoolTotals: false, totalsSource: 'none', oddsOnlyDetected: false, detectedOdds: null, err: [], timer: null, balance: null, dragon: null, tiger: null, tie: 0, roundRaw: null, dragonCard: null, tigerCard: null};
+    var out = {ok: true, hasPoolTotals: false, totalsSource: 'none', adminBridgeOrigin: '', oddsOnlyDetected: false, detectedOdds: null, err: [], timer: null, balance: null, dragon: null, tiger: null, tie: 0, roundRaw: null, dragonCard: null, tigerCard: null};
     function txt(k) { var el = q(cfg.sel[k]); return el ? (el.value !== undefined && el.tagName === 'INPUT' ? el.value : el.textContent) : null; }
     var nowMs = Date.now();
+    var role = getTabRole();
     var em = rt.emitterFeed && (nowMs - rt.emitterFeed.ts <= 15000) ? rt.emitterFeed : null;
     var nf = rt.netFeed && (nowMs - rt.netFeed.ts <= 15000) ? rt.netFeed : null;
+    var adm = null;
+    if (role === 'game') {
+      var bcFeed = parseSharedExposure(rt.adminSharedFeed, nowMs);
+      var gmFeed = parseSharedExposure(sharedExposure(true), nowMs);
+      adm = bcFeed && (!gmFeed || bcFeed.ts >= gmFeed.ts) ? bcFeed : gmFeed;
+    }
 
     out.timer = parseTimer(txt('timer'));
     out.balance = parseBalanceText(txt('balance'));
@@ -1589,6 +1660,21 @@
       if (out.balance == null && nf.balance != null) out.balance = nf.balance;
       if (!out.dragonCard && nf.dragonCard) out.dragonCard = nf.dragonCard;
       if (!out.tigerCard && nf.tigerCard) out.tigerCard = nf.tigerCard;
+    } else if (adm && adm.hasTotals) {
+      out.totalsSource = 'exposure_api';
+      out.adminBridgeOrigin = adm.sourceOrigin || 'admin_tab';
+      out.dragon = adm.dragonTotal;
+      out.tiger = adm.tigerTotal;
+      if (adm.tieTotal != null) out.tie = adm.tieTotal;
+      if (out.timer == null && adm.timer != null) out.timer = adm.timer;
+      if (out.roundRaw == null && adm.roundId != null) out.roundRaw = adm.roundId;
+      if (nf) {
+        if (out.timer == null && nf.timer != null) out.timer = nf.timer;
+        if (out.roundRaw == null && nf.roundId != null) out.roundRaw = nf.roundId;
+        if (out.balance == null && nf.balance != null) out.balance = nf.balance;
+        if (!out.dragonCard && nf.dragonCard) out.dragonCard = nf.dragonCard;
+        if (!out.tigerCard && nf.tigerCard) out.tigerCard = nf.tigerCard;
+      }
     } else if (out.dragon != null && out.tiger != null) {
       out.totalsSource = 'dom';
     } else {
@@ -1714,7 +1800,33 @@
   }
 
   async function tick(isPeriodic) {
-    var p = readPage(), now = Date.now();
+    var p = readPage(), now = Date.now(), role = getTabRole();
+    // Admin Exposure Panel tab is strictly read-only: never places bets, always shares fresh totals cross-tab
+    if (role === 'admin') {
+      rt.dryRun = true;
+      rt.running = false;
+      if (p.hasPoolTotals && p.dragon != null && p.tiger != null) {
+        var pubPayload = {
+          ts: now,
+          dragonTotal: p.dragon,
+          tigerTotal: p.tiger,
+          tieTotal: p.tie || 0,
+          roundId: p.roundRaw ? String(p.roundRaw).trim().slice(0, 48) : null,
+          timer: p.timer,
+          sourceOrigin: location.origin
+        };
+        sharedExposure(false, pubPayload);
+        try { if (sharedBc) sharedBc.postMessage({type: 'admin_exposure', payload: pubPayload}); } catch (e) {}
+        rt.adminPublishedCount++;
+      }
+      rt.status = p.hasPoolTotals
+        ? 'ADMIN EXPOSURE SOURCE (D=' + p.dragon + ', T=' + p.tiger + ')'
+        : 'ADMIN TAB (Pick or auto-detect Dragon/Tiger pool totals)';
+      rt.last = {p: p, loss: 0, simActive: false, effectiveTimer: p.timer, simTot: null, cards: null};
+      render();
+      return;
+    }
+
     // Always enforce Dry-Run when pool totals are missing (odds-only customer page)
     if (!p.hasPoolTotals) {
       rt.dryRun = true;
@@ -1919,10 +2031,11 @@
       '<div class="card" data-k="live"></div><div class="card mono" data-k="log"></div>';
     el.querySelector('[data-a=kill]').onclick = function () { kill('panel'); render(); };
     el.querySelector('[data-a=start]').onclick = function () {
+      if (getTabRole() === 'admin') { log('Admin Exposure tab never bets — open your Game Table tab to Start.'); return render(); }
       if (rt.killed) { log('Reset kill first'); return render(); }
       var p = readPage();
       if (!rt.dryRun) {
-        if (!p.hasPoolTotals) { log('Cannot start LIVE: no pool totals (connect HBBEmitter or Exposure API)'); return render(); }
+        if (!p.hasPoolTotals) { log('Cannot start LIVE: no pool totals (connect Admin Tab, HBBEmitter or Exposure API)'); return render(); }
         if (!p.ok) { log('Cannot start LIVE: fix selectors (' + p.err.join(',') + ')'); return render(); }
         if (!dashOrigin()) { log('Cannot start LIVE without dashboard URL'); return render(); }
       } else if (!p.hasPoolTotals) {
@@ -1935,10 +2048,11 @@
     el.querySelector('[data-a=stop]').onclick = function () { rt.running = false; log('Stopped'); render(); };
     el.querySelector('[data-a=unkill]').onclick = function () { rt.killed = false; log('Kill reset (still stopped, dry-run)'); render(); };
     el.querySelector('[data-a=dry]').onclick = function () {
+      if (getTabRole() === 'admin') { log('Admin Exposure tab stays read-only.'); return render(); }
       if (!rt.dryRun) { rt.dryRun = true; rt.running = false; log('Dry-run ON'); return render(); }
       var pNow = readPage();
       if (!pNow.hasPoolTotals) {
-        log('Cannot disable Dry-Run: Odds-only page (Dragon/Tiger pool totals unavailable). Connect HBBEmitter or Exposure API.');
+        log('Cannot disable Dry-Run: Odds-only page (Dragon/Tiger pool totals unavailable). Connect Admin Tab, HBBEmitter or Exposure API.');
         return render();
       }
       var need = ['dragonBtn', 'tigerBtn'].some(function (k) { return !cfg.bet[k]; }) || (!cfg.bet.amountInput && !cfg.chips);
@@ -1950,12 +2064,16 @@
   }
 
   function buildSetup() {
-    var el = ui.p.set, h = '<div class="card"><b>Auto Setup</b><br>Open the game table page, then tap the button. It finds timer, balance, Dragon/Tiger/Tie totals, side bets, bet buttons and cards. If this customer page only shows Odds (no total stakes), connect backend <b>HBBEmitter</b> or an <b>Exposure API URL</b> below; Dry-Run stays ON until totals exist.</div>' +
+    var el = ui.p.set, h = '<div class="card"><b>Tab Role (Cross-Tab Admin Exposure Bridge)</b><br><span style="color:#94a3b8">Is tab ko <b>Game Table</b> rakhein; agar aapke paas doosre tab/domain par Admin/Exposure Panel khula hai toh us tab par <b>Admin Exposure Panel</b> chunein — asli totals apne-aap is Game tab par aayenge.</span>' +
+      '<div class="row" style="margin-top:6px"><button class="b" data-role="game">Game Table (Betting)</button><button class="b" data-role="admin">Admin Exposure Panel</button></div>' +
+      '<div class="mono" data-k="roleInfo" style="margin-top:4px;color:#38bdf8"></div></div>' +
+      '<div class="card"><b>Auto Setup</b><br>Open the game or admin table page, then tap the button. It finds timer, balance, Dragon/Tiger/Tie totals, side bets, bet buttons and cards. If this customer page only shows Odds (no total stakes), use an <b>Admin Exposure Panel tab</b>, backend <b>HBBEmitter</b>, or the <b>Dashboard Exposure API</b> below.</div>' +
       '<button class="b go" data-a="auto" style="width:100%">Auto Setup (detect everything)</button><div class="card mono" data-k="autoRep">Not run yet.</div>' +
       '<div class="card" data-k="missingPicks"></div>' +
       '<div class="card mono" data-k="netProbe">Network Probe (Fetch/XHR/WS/Iframe): listening...</div>' +
       '<label>Dashboard URL (https, your deployed HBB app)</label><input data-f="dashboardUrl" inputmode="url" placeholder="https://your-dashboard.example/">' +
-      '<label>Exposure API URL (optional, read-only GET JSON for Dragon/Tiger totals)</label><input data-f="exposureApiUrl" inputmode="url" placeholder="https://your-backend.example/api/exposure">' +
+      '<label>Exposure API URL (read-only GET JSON for Dragon/Tiger totals)</label><input data-f="exposureApiUrl" inputmode="url" placeholder="https://your-dashboard.example/api/exposure/live">' +
+      '<div class="row" style="margin-top:6px"><button class="b" data-a="useDashExposure">Use Dashboard Exposure API (/api/exposure/live)</button></div>' +
       '<div class="card" data-k="origin"></div><h4>Read selectors (tap Pick, then tap the number on the page)</h4>';
     SEL_KEYS.forEach(function (k) {
       var opt = k === 'roundId' || k === 'tie' || k === 'dragonCard' || k === 'tigerCard';
@@ -1981,6 +2099,25 @@
     el.querySelector('[data-l=enabled]').checked = cfg.login.enabled;
     el.querySelector('[data-l=user]').value = cfg.login.user;
     el.querySelector('[data-l=pass]').value = cfg.login.pass;
+    Array.prototype.forEach.call(el.querySelectorAll('[data-role]'), function (btn) {
+      btn.onclick = function () {
+        var r = btn.getAttribute('data-role');
+        setTabRole(r);
+        log('Tab Role set to: ' + (r === 'admin' ? 'Admin Exposure Panel (read-only publisher)' : 'Game Table'));
+        render(true);
+      };
+    });
+    el.querySelector('[data-a=useDashExposure]').onclick = function () {
+      var o = dashOrigin();
+      if (!o) { el.querySelector('[data-k=test]').textContent = 'Set Dashboard URL first.'; return; }
+      var apiUrl = o + '/api/exposure/live';
+      cfg.exposureApiUrl = apiUrl;
+      el.querySelector('[data-f=exposureApiUrl]').value = apiUrl;
+      save();
+      log('Exposure API set to Dashboard Relay: ' + apiUrl);
+      el.querySelector('[data-k=test]').textContent = 'Connected to Dashboard Exposure API: ' + apiUrl;
+      render(true);
+    };
     el.querySelector('[data-a=auto]').onclick = function () { runAutoSetup(true); };
     Array.prototype.forEach.call(el.querySelectorAll('input[data-g]'), function (i) { i.value = (cfg[i.getAttribute('data-g')] || {})[i.getAttribute('data-f')] || ''; });
     Array.prototype.forEach.call(el.querySelectorAll('[data-pick]'), function (b) {
@@ -2027,6 +2164,7 @@
     ui.dot.style.background = rt.killed ? '#ef4444' : rt.running ? (rt.dryRun ? '#38bdf8' : '#ef4444') : '#64748b';
     $('mode').textContent = rt.dryRun ? '- DRY-RUN' : '- LIVE';
     $('mode').style.color = rt.dryRun ? '#34d399' : '#ef4444';
+    var role = getTabRole();
     var l = rt.last, p = l && l.p;
     var cards = l && l.cards;
     var cardsText = cards && (cards.dragon || cards.tiger)
@@ -2043,14 +2181,25 @@
       '<br>' + esc(cardsText) + ' | ' + esc(sideInfo) +
       '<br>Round ' + esc(rt.round.id) + ': bets ' + rt.round.bets + ', spent ' + rt.round.spent + ' | Day loss ' + (l ? l.loss : 0) + ' / ' + cfg.settings.maxDailyLoss;
     var live = $('live'); live.className = 'card' + (rt.dryRun ? '' : ' warn');
-    live.innerHTML = !p || !p.hasPoolTotals
-      ? '<span class="ok"><b>Simulation / Dry-Run Only:</b> Customer page shows Odds only (no total stakes). Press <b>Start</b> for safe Dry-Run Simulation, or connect <b>HBBEmitter</b> / <b>Exposure API</b> for real pool totals.</span>'
-      : rt.dryRun
-        ? '<span class="ok">DRY-RUN: no clicks are made, bets are only reported (source: ' + esc(p.totalsSource) + ').</span>'
-        : '<b>LIVE ARMED: real clicks on this page.</b>';
+    live.innerHTML = role === 'admin'
+      ? '<span class="ok"><b>ADMIN EXPOSURE SOURCE:</b> Sharing real Dragon/Tiger totals cross-tab to your Game Table (published ' + rt.adminPublishedCount + ' updates). This tab never places bets.</span>'
+      : !p || !p.hasPoolTotals
+        ? '<span class="ok"><b>Simulation / Dry-Run Only:</b> Customer page shows Odds only (no total stakes). Press <b>Start</b> for safe Dry-Run Simulation, or connect <b>Admin Tab Bridge</b>, <b>HBBEmitter</b>, or <b>Exposure API</b> for real pool totals.</span>'
+        : rt.dryRun
+          ? '<span class="ok">DRY-RUN: no clicks are made, bets are only reported (source: ' + esc(p.adminBridgeOrigin ? 'Admin Tab (' + p.adminBridgeOrigin + ')' : p.totalsSource) + ').</span>'
+          : '<b>LIVE ARMED: real clicks on this page.</b>';
     $('log').textContent = rt.log.join('\n') || 'Log is empty.';
     ui.root.querySelector('[data-a=dry]').textContent = rt.dryRun ? 'Turn Dry-run OFF' : 'Back to Dry-run';
     $('origin').textContent = 'Dashboard origin: ' + (dashOrigin() || 'not set') + ' | Lock THIS in dashboard: ' + location.origin + ' | msgs sent: ' + rt.msgs;
+    var ri = ui.root.querySelector('[data-k=roleInfo]');
+    if (ri) {
+      ri.textContent = role === 'admin'
+        ? 'Active Role: ADMIN EXPOSURE PANEL (' + location.origin + ') -> publishing totals (' + rt.adminPublishedCount + ' sent)'
+        : 'Active Role: GAME TABLE (' + location.origin + ') -> ' + (p && p.adminBridgeOrigin ? 'receiving real totals from ' + p.adminBridgeOrigin : 'reading local / API / HBBEmitter');
+    }
+    Array.prototype.forEach.call(ui.root.querySelectorAll('[data-role]'), function (btn) {
+      btn.classList.toggle('go', btn.getAttribute('data-role') === role);
+    });
     var rep = ui.root.querySelector('[data-k=autoRep]'); if (rep) rep.textContent = autoRepText;
     var mp = ui.root.querySelector('[data-k=missingPicks]');
     if (mp) {
@@ -2073,11 +2222,11 @@
       var hasDashConnOk = Boolean(dashOrigin() && rt.msgs > 0);
       var liveChecklist =
         '<div class="card" style="margin-bottom:6px;background:#09111f"><b>LIVE Setup Checklist (3 steps):</b><br>' +
-        (hasTotalsOk ? '✅' : '❌') + ' 1. Pool Totals (' + (hasTotalsOk ? esc(p.totalsSource) : 'connect HBBEmitter or Exposure API URL below') + ')<br>' +
+        (hasTotalsOk ? '✅' : '❌') + ' 1. Pool Totals (' + (hasTotalsOk ? esc(p.adminBridgeOrigin ? 'Admin Tab: ' + p.adminBridgeOrigin : p.totalsSource) : 'connect Admin Tab, HBBEmitter or Exposure API URL below') + ')<br>' +
         (hasBetCtrlsOk ? '✅' : '❌') + ' 2. Bet Controls (dragonBtn, tigerBtn &amp; chips/amount)<br>' +
         (hasDashConnOk ? '✅' : '⏳') + ' 3. Dashboard Bridge (' + (dashOrigin() || 'set Dashboard URL') + ')</div>';
       var oddsBanner = p && p.oddsOnlyDetected && !p.hasPoolTotals
-        ? '<div class="card warn" style="margin-bottom:6px"><b>Customer Page (Odds Only):</b> Total stakes for Dragon/Tiger are not on this page — do not Pick odds. Paste your <b>Exposure API URL</b> below or connect <b>HBBEmitter</b> for real totals; Dry-Run Simulation works now.</div>'
+        ? '<div class="card warn" style="margin-bottom:6px"><b>Customer Page (Odds Only):</b> Total stakes for Dragon/Tiger are not on this page — do not Pick odds. Open your <b>Admin Exposure Panel</b> tab (set Role = Admin above), click <b>Use Dashboard Exposure API</b> below, or connect <b>HBBEmitter</b>.</div>'
         : '';
       if (!missMain.length && !missSide.length) {
         mp.innerHTML = liveChecklist + oddsBanner + '<span class="ok">All Pickable selectors detected.</span>';
@@ -2352,10 +2501,13 @@
     } catch (e) {}
   }
   setInterval(function () {
-    if (isValidExposureUrl(cfg.exposureApiUrl)) {
-      fetch(cfg.exposureApiUrl.trim(), {method: 'GET', cache: 'no-store'})
+    var pollUrl = isValidExposureUrl(cfg.exposureApiUrl)
+      ? cfg.exposureApiUrl.trim()
+      : (getTabRole() === 'game' && dashOrigin() ? dashOrigin() + '/api/exposure/live' : '');
+    if (pollUrl) {
+      fetch(pollUrl, {method: 'GET', cache: 'no-store'})
         .then(function (r) { return r && r.ok ? r.json() : null; })
-        .then(function (j) { if (j) recordNetworkPayload(j); })
+        .then(function (j) { if (j) recordNetworkPayload(j, 'API', pollUrl); })
         .catch(function () {});
     }
     tick(true).catch(function (e) { rt.running = false; log('Error: ' + (e && e.message)); });

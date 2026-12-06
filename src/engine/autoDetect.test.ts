@@ -59,6 +59,19 @@ interface Core {
     hasTotals: boolean;
     hasOddsOnly: boolean;
   };
+  parseSharedExposure: (
+    raw: unknown,
+    nowMs?: number
+  ) => {
+    ts: number;
+    dragonTotal: number;
+    tigerTotal: number;
+    tieTotal: number;
+    roundId: string | null;
+    timer: number | null;
+    sourceOrigin: string;
+    hasTotals: boolean;
+  } | null;
   findLoginForm: (doc: Document) => LoginForm | null;
   parseBalanceText: (text: string | null | undefined) => number | null;
   readSideBets: (opts: {selectors: Record<string, string>}, doc: Document, win: Window | null) => SideBetsReadResult;
@@ -416,4 +429,47 @@ test('parseNetworkJson unwraps Socket.IO frames and separates exchange runner od
   assert.equal(withStakes.tigerCard?.rank, 4);
   assert.equal(core.parseNetworkJson('not-json'), null);
 });
+
+test('parseSharedExposure validates Admin Panel cross-tab exposure JSON and rejects stale/negative payloads', () => {
+  const now = 1_700_000_050_000;
+  const fresh = core.parseSharedExposure(
+    JSON.stringify({
+      ts: now - 2000,
+      dragonTotal: '42,500',
+      tigerTotal: 19000,
+      tieTotal: 1500,
+      roundId: 'ADM-101',
+      timer: 11,
+      sourceOrigin: 'https://admin.up365.pro',
+    }),
+    now
+  );
+  assert.ok(fresh);
+  assert.equal(fresh.hasTotals, true);
+  assert.equal(fresh.dragonTotal, 42500);
+  assert.equal(fresh.tigerTotal, 19000);
+  assert.equal(fresh.tieTotal, 1500);
+  assert.equal(fresh.roundId, 'ADM-101');
+  assert.equal(fresh.timer, 11);
+  assert.equal(fresh.sourceOrigin, 'https://admin.up365.pro');
+
+  // Expired (> 15s) -> rejected
+  assert.equal(
+    core.parseSharedExposure(
+      {ts: now - 16_000, dragonTotal: 100, tigerTotal: 200},
+      now
+    ),
+    null
+  );
+  // Missing tigerTotal or negative -> rejected
+  assert.equal(
+    core.parseSharedExposure({ts: now, dragonTotal: 100}, now),
+    null
+  );
+  assert.equal(
+    core.parseSharedExposure({ts: now, dragonTotal: -5, tigerTotal: 200}, now),
+    null
+  );
+});
+
 

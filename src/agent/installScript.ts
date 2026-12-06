@@ -50,7 +50,8 @@ function isAllowedSiteUrl(siteOrigin: string): boolean {
 export function buildInstallScript(
   baseScript: string,
   siteUrl: string,
-  dashboardOrigin: string
+  dashboardOrigin: string,
+  adminUrl = ''
 ): InstallScriptResult {
   const fail = (error: string): InstallScriptResult => ({
     ok: false,
@@ -66,6 +67,18 @@ export function buildInstallScript(
   if (!isAllowedSiteUrl(siteOrigin)) {
     return fail('Site address must use https:// (http is only allowed for localhost).');
   }
+
+  let adminOrigin = '';
+  if (typeof adminUrl === 'string' && adminUrl.trim()) {
+    adminOrigin = normalizeSafeOrigin(adminUrl);
+    if (!adminOrigin) {
+      return fail('Enter a valid admin panel address like https://admin.your-site.com');
+    }
+    if (!isAllowedSiteUrl(adminOrigin)) {
+      return fail('Admin panel address must use https:// (http is only allowed for localhost).');
+    }
+  }
+
   if (!MATCH_LINE.test(baseScript) || !PRESET_LINE.test(baseScript)) {
     return fail('The base userscript is missing its @match or PRESET line.');
   }
@@ -75,7 +88,10 @@ export function buildInstallScript(
     dashboardUrl: dashOrigin ? `${dashOrigin}/` : '',
     autoSetup: true,
   };
-  const matchReplacement = `// @match        ${siteOrigin}/*`;
+  const matchReplacement =
+    adminOrigin && adminOrigin !== siteOrigin
+      ? `// @match        ${siteOrigin}/*\n// @match        ${adminOrigin}/*`
+      : `// @match        ${siteOrigin}/*`;
   const presetReplacement = `  var PRESET = ${JSON.stringify(preset)}; // __HBB_PRESET__`;
 
   const script = baseScript
@@ -89,3 +105,4 @@ export function buildInstallScript(
     script,
   };
 }
+

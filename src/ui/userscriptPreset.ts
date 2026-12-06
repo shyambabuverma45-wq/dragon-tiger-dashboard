@@ -18,7 +18,8 @@ const PRESET_LINE = /^\s*var PRESET = .*\/\/ __HBB_PRESET__\s*$/m;
 export function buildPersonalizedScript(
   baseScript: string,
   siteUrl: string,
-  dashboardUrl: string
+  dashboardUrl: string,
+  adminUrl = ''
 ): PresetResult {
   const siteOrigin = normalizeOrigin(siteUrl);
   const fail = (error: string): PresetResult => ({
@@ -36,16 +37,34 @@ export function buildPersonalizedScript(
   if (siteHost.protocol !== 'https:' && !isLocal) {
     return fail('Your site must use https:// (http is only allowed for localhost).');
   }
+
+  let adminOrigin = '';
+  if (typeof adminUrl === 'string' && adminUrl.trim()) {
+    adminOrigin = normalizeOrigin(adminUrl);
+    if (!adminOrigin) {
+      return fail('Enter a valid admin panel address like https://admin.your-site.com');
+    }
+    const adminHost = new URL(adminOrigin);
+    const adminLocal = adminHost.hostname === 'localhost' || adminHost.hostname === '127.0.0.1';
+    if (adminHost.protocol !== 'https:' && !adminLocal) {
+      return fail('Admin panel URL must use https:// (http is only allowed for localhost).');
+    }
+  }
+
   if (!MATCH_LINE.test(baseScript) || !PRESET_LINE.test(baseScript)) {
     return fail('The base userscript is missing its @match or PRESET line.');
   }
 
   const dash = dashboardUrl ? normalizeOrigin(dashboardUrl) : '';
   const preset = {dashboardUrl: dash ? `${dash}/` : '', autoSetup: true};
-  const matchLine = `// @match        ${siteOrigin}/*`;
+  const matchLine =
+    adminOrigin && adminOrigin !== siteOrigin
+      ? `// @match        ${siteOrigin}/*\n// @match        ${adminOrigin}/*`
+      : `// @match        ${siteOrigin}/*`;
   const presetLine = `  var PRESET = ${JSON.stringify(preset)}; // __HBB_PRESET__`;
   const script = baseScript
     .replace(MATCH_LINE, () => matchLine)
     .replace(PRESET_LINE, () => presetLine);
   return {ok: true, error: '', siteOrigin, script};
 }
+

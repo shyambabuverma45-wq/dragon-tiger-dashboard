@@ -156,6 +156,26 @@ test('GET /install/hbb.user.js serves personalized script with x-forwarded heade
       `${baseUrl}/api/install/hbb.user.js?site=${encodeURIComponent('https://*.up365.pro')}`
     );
     assert.equal(apiWildcardRes.status, 400);
+
+    // Optional admin origin adds a second explicit @match header and rejects wildcard admin origin
+    const dualRes = await fetch(
+      `${baseUrl}/api/install/hbb.user.js?site=${encodeURIComponent('https://up365.pro')}&admin=${encodeURIComponent('https://admin.up365.pro/panel')}`,
+      {
+        headers: {
+          'x-forwarded-proto': 'https',
+          'x-forwarded-host': 'preview.dash.example.com',
+        },
+      }
+    );
+    assert.equal(dualRes.status, 200);
+    const dualBody = await dualRes.text();
+    assert.match(dualBody, /^\/\/ @match\s+https:\/\/up365\.pro\/\*$/m);
+    assert.match(dualBody, /^\/\/ @match\s+https:\/\/admin\.up365\.pro\/\*$/m);
+
+    const badAdminRes = await fetch(
+      `${baseUrl}/api/install/hbb.user.js?site=${encodeURIComponent('https://up365.pro')}&admin=${encodeURIComponent('https://*.up365.pro')}`
+    );
+    assert.equal(badAdminRes.status, 400);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
