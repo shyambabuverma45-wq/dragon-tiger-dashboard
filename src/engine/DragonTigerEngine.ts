@@ -1359,7 +1359,8 @@ export class DragonTigerEngine {
       this.settleRolledOverLiveRound(prevTotals);
       this.archiveSideBetRound(prevTotals);
       const hasReadError = (this.liveAutoSetupReport?.readError?.length ?? 0) > 0;
-      if (this.liveDryRun && !hasReadError) {
+      const isSimDryRun = this.liveTotalsSource === 'none' && rid.startsWith('SIM-');
+      if (this.liveDryRun && (!hasReadError || isSimDryRun)) {
         this.liveDryRunRoundsCompleted += 1;
       }
 

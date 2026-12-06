@@ -1378,5 +1378,76 @@ test('DragonTigerEngine forces Dry-Run on odds-only customer page and switches c
   assert.equal(totalsRowEmitter?.badgeText, 'HBBEmitter');
 });
 
+test('DragonTigerEngine increments dryRunRoundsCompleted on SIM-1 -> SIM-2 simulation rollover while enforcing dryRun=true', () => {
+  const engine = new DragonTigerEngine();
+  const origin = 'https://up365.pro';
+  engine.setLiveOrigin(origin);
+  engine.setMode('LIVE');
 
+  const simReport = {
+    timestamp: Date.now(),
+    found: ['balance'],
+    missing: ['timer', 'dragon', 'tiger'],
+    readOk: false,
+    readError: ['timer', 'dragon', 'tiger'],
+    oddsOnlyDetected: true,
+    totalsSource: 'none',
+    mainFound: {
+      timer: false,
+      balance: true,
+      dragon: false,
+      tiger: false,
+      tie: false,
+      dragonBtn: false,
+      tigerBtn: false,
+      tieBtn: false,
+    },
+  };
 
+  engine.handleBridgeMessage({
+    origin,
+    source: null,
+    data: {
+      source: 'HBB',
+      type: 'state',
+      timestamp: Date.now(),
+      roundId: 'SIM-1',
+      timer: 1,
+      balance: 0.99,
+      dragonTotal: 4200,
+      tigerTotal: 6800,
+      tieTotal: 300,
+      totalsSource: 'none',
+      oddsOnlyDetected: true,
+      dryRun: true,
+      running: true,
+      autoSetupReport: simReport,
+    },
+  });
+
+  engine.handleBridgeMessage({
+    origin,
+    source: null,
+    data: {
+      source: 'HBB',
+      type: 'state',
+      timestamp: Date.now(),
+      roundId: 'SIM-2',
+      timer: 15,
+      balance: 0.99,
+      dragonTotal: 5100,
+      tigerTotal: 3900,
+      tieTotal: 250,
+      totalsSource: 'none',
+      oddsOnlyDetected: true,
+      dryRun: false, // engine must still force dryRun=true when totalsSource=none
+      running: true,
+      autoSetupReport: simReport,
+    },
+  });
+
+  const snap = engine.getSnapshot();
+  assert.equal(snap.liveWizard.dryRunRoundsCompleted, 1);
+  assert.equal(snap.live.dryRun, true);
+  assert.equal(snap.botBalance, 0.99);
+});

@@ -56,6 +56,14 @@
     return isFinite(n) ? n * mult : null;
   }
 
+  function parseBalanceText(text) {
+    if (text == null) return null;
+    var s = String(text).trim();
+    var m = s.match(/(?:balance|wallet|\bbal\b|credits?|funds)\s*[:=\-]?\s*([₹$€£¥]?\s*\d[\d,]*(?:\.\d+)?(?:\s*[km])?)/i);
+    if (m) return parseNum(m[1]);
+    return parseNum(s);
+  }
+
   function parseTimer(text) {
     if (text == null) return null;
     var m = String(text).match(/(\d{1,2}):(\d{2})/);
@@ -651,9 +659,15 @@
   // ---------- auto setup: find selectors by itself (pure DOM, unit-tested with jsdom) ----------
   function cssEsc(x) { return (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(x) : String(x).replace(/[^\w-]/g, '\\$&'); }
   function flat(x) { return String(x == null ? '' : x).replace(/\s+/g, ' ').trim(); }
+  function getClassStr(el) {
+    if (!el) return '';
+    if (typeof el.className === 'string') return el.className;
+    if (el.className && typeof el.className.baseVal === 'string') return el.className.baseVal;
+    return (el.getAttribute && el.getAttribute('class')) || '';
+  }
   function hintOf(el) {
     if (!el || !el.getAttribute) return '';
-    return ((el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '') + ' ' + (el.getAttribute('data-testid') || '') + ' ' + (el.getAttribute('name') || '')).toLowerCase();
+    return ((el.id || '') + ' ' + getClassStr(el) + ' ' + (el.getAttribute('data-testid') || '') + ' ' + (el.getAttribute('name') || '')).toLowerCase();
   }
   function ownText(el) {
     var t = '', i, n = el.childNodes || [];
@@ -671,7 +685,8 @@
     var parts = [], cur = el;
     for (var depth = 0; cur && cur.nodeType === 1 && depth < 6; depth++) {
       var s = cur.tagName.toLowerCase();
-      var cls = (cur.className && typeof cur.className === 'string' ? cur.className.trim().split(/\s+/) : []).filter(function (c) { return /^[A-Za-z][\w-]{1,30}$/.test(c) && !/\d{3,}/.test(c); }).slice(0, 2);
+      var clsStr = getClassStr(cur).trim();
+      var cls = (clsStr ? clsStr.split(/\s+/) : []).filter(function (c) { return /^[A-Za-z][\w-]{1,30}$/.test(c) && !/\d{3,}/.test(c); }).slice(0, 2);
       if (cls.length) s += '.' + cls.map(cssEsc).join('.');
       var sib = cur.parentElement ? Array.prototype.filter.call(cur.parentElement.children, function (n) { return n.tagName === cur.tagName; }) : [];
       if (sib.length > 1) s += ':nth-of-type(' + (sib.indexOf(cur) + 1) + ')';
@@ -820,19 +835,43 @@
       if (cardEl) put('sel', key + 'Card', cardEl, 'card');
     });
 
-    // 3) timer
+    // 3) timer (including multi-span containers & svg text)
     var bestT = null, bestTs = 0;
-    leaves.forEach(function (e) {
-      var t = flat(e.textContent), h = hintOf(e) + ' ' + hintOf(e.parentElement), sc = 0;
-      var hinted = /timer|countdown|count-down|clock|remain|time-?left|seconds|\bsec\b|\btime\b/.test(h);
-      if (/^\d{1,2}:\d{2}$/.test(t)) sc += 2; else if (/^\d{1,2}\s*s?$/.test(t) && hinted) sc += 1; else return;
+    var timerHintRe = /timer|countdown|count[-_]?down|clock|remain|time[-_]?left|time[-_]?box|seconds|\bsec\b|\btime\b/;
+    all.forEach(function (e) {
+      if (e.children.length > 4) return;
+      var rawT = flat(e.textContent);
+      var compactT = e.children.length >= 2 ? rawT.replace(/\s+/g, '') : rawT;
+      var t = /^\d{1,2}(:\d{2})?\s*s?$/.test(compactT) ? compactT : rawT;
+      var ownH = hintOf(e), parentH = hintOf(e.parentElement), h = ownH + ' ' + parentH, sc = 0;
+      var hinted = timerHintRe.test(h);
+      if (/^\d{1,2}:\d{2}$/.test(t)) sc += 2;
+      else if (/^\d{1,2}\s*s?$/.test(t) && hinted) sc += 1;
+      else return;
       if (hinted) sc += 4;
+      if (timerHintRe.test(ownH)) sc += 2;
+      if (e.children.length >= 2 && /^\d{2}(:\d{2})?s?$/.test(compactT) && timerHintRe.test(ownH)) sc += 2;
+      else if (e.children.length === 0) {
+        var parText = e.parentElement ? flat(e.parentElement.textContent).replace(/\s+/g, '') : '';
+        var partOfSplitDigits = e.parentElement && e.parentElement.children.length >= 2 && /^\d{2,4}s?$/.test(parText) && timerHintRe.test(parentH);
+        if (!partOfSplitDigits) sc += 1;
+      }
       if (sc > bestTs) { bestT = e; bestTs = sc; }
     });
+    if (!bestT) {
+      try {
+        Array.prototype.forEach.call(doc.body.querySelectorAll('svg text, svg tspan'), function (e) {
+          var t = flat(e.textContent), h = hintOf(e) + ' ' + hintOf(e.parentElement) + ' ' + hintOf(e.closest && e.closest('svg'));
+          if ((/^\d{1,2}:\d{2}$/.test(t) || /^\d{1,2}\s*s?$/.test(t)) && timerHintRe.test(h)) {
+            if (4 > bestTs) { bestT = e; bestTs = 4; }
+          }
+        });
+      } catch (e) {}
+    }
     if (bestT && bestTs >= 3) put('sel', 'timer', bestT, 'timer');
     else if (bestT) put('sel', 'timer', bestT, 'timer (low confidence)');
 
-    // 4) balance
+    // 4) balance (supports Balance:0.99 inline text, small fractional balances, and adjacent labels)
     var bal = null;
     leaves.forEach(function (e) {
       if (bal) return;
@@ -841,8 +880,59 @@
     });
     if (!bal) {
       all.some(function (e) {
+        if (e.children.length > 2) return false;
+        var t = flat(e.textContent);
+        if (t.length <= 64 && /\b(?:my\s*)?(?:balance|wallet|\bbal\b|credits?|funds)\s*[:=\-]?\s*[₹$€£¥]?\s*\d[\d,]*(?:\.\d+)?(?:\s*[km])?(?:\b|$)/i.test(t)) {
+          var numChild = null;
+          if (e.children.length > 0) {
+            Array.prototype.some.call(e.querySelectorAll('*'), function (ch) {
+              if (ch.children.length === 0 && isShown(ch) && isNumText(flat(ch.textContent)) && parseNum(ch.textContent) != null) {
+                numChild = ch;
+                return true;
+              }
+              return false;
+            });
+          }
+          bal = numChild || e;
+          return true;
+        }
+        return false;
+      });
+    }
+    if (!bal) {
+      all.some(function (e) {
         var o = ownText(e) || (e.children.length === 0 ? flat(e.textContent) : '');
-        if (o && o.length <= 20 && /^\W*(my\s+)?(balance|wallet|credits?|funds)\W*$/i.test(o)) { bal = numberNear(e, null, 3); return !!bal; }
+        if (o && o.length <= 24 && /^\W*(my\s+)?(balance|wallet|\bbal\b|credits?|funds)\W*$/i.test(o)) {
+          var sib = e.nextElementSibling;
+          if (sib && isShown(sib)) {
+            var st = flat(sib.textContent);
+            if (isNumText(st) && parseNum(st) != null && !/[:x×%]/.test(st)) {
+              bal = sib;
+              return true;
+            }
+          }
+          var p = e.parentElement;
+          for (var d = 0; p && d < 3 && !bal; d++, p = p.parentElement) {
+            var cands = Array.prototype.filter.call(p.querySelectorAll('*'), function (cand) {
+              if (cand.children.length !== 0 || cand === e || e.contains(cand) || cand.contains(e) || !isShown(cand)) return false;
+              var ct = flat(cand.textContent);
+              if (!isNumText(ct) || parseNum(ct) == null || /[:x×%]/.test(ct)) return false;
+              var ch = hintOf(cand) + ' ' + hintOf(cand.parentElement);
+              if (/\b(exp|exposure|liability|odds|payout|rate|ratio)\b/i.test(ch)) return false;
+              return true;
+            });
+            // Prefer numeric node appearing AFTER the "Balance" label in DOM order
+            var afterCand = null;
+            for (var ci = 0; ci < cands.length; ci++) {
+              if (typeof e.compareDocumentPosition === 'function' && (e.compareDocumentPosition(cands[ci]) & 4)) {
+                afterCand = cands[ci];
+                break;
+              }
+            }
+            bal = afterCand || cands[0] || null;
+          }
+          return !!bal;
+        }
         return false;
       });
     }
@@ -1167,6 +1257,7 @@
 
   var core = {
     parseNum: parseNum,
+    parseBalanceText: parseBalanceText,
     parseTimer: parseTimer,
     parseCard: parseCard,
     parsePayout: parsePayout,
@@ -1220,7 +1311,8 @@
   var rt = {running: false, dryRun: true, killed: false, status: 'Stopped', msgs: 0, lastTimer: null, roundId: 1,
     round: {id: null, bets: 0, spent: 0, own: {Dragon: 0, Tiger: 0, Tie: 0}, staleSig: null},
     last: null, lastSide: null, busy: false, win: null, pick: null, log: [],
-    netFeed: null, emitterFeed: null};
+    netFeed: null, emitterFeed: null,
+    simRound: {id: 1, timer: 15, dragon: 4200, tiger: 6800, tie: 300}};
   var day = (function () {
     var k = new Date().toDateString(), d = null;
     try { d = JSON.parse(sessionStorage.getItem('hbb_day') || 'null'); } catch (e) {}
@@ -1229,7 +1321,40 @@
 
   function log(m) { rt.log.unshift(new Date().toTimeString().slice(0, 8) + ' ' + m); rt.log.length = Math.min(rt.log.length, 40); }
   function dashOrigin() { try { return new URL(cfg.dashboardUrl).origin; } catch (e) { return ''; } }
-  function q(sel) { try { return sel ? document.querySelector(sel) : null; } catch (e) { return null; } }
+  function getAccessibleDocs() {
+    var docs = [document];
+    try {
+      var frames = document.querySelectorAll('iframe');
+      for (var i = 0; i < frames.length; i++) {
+        if (ui.host && ui.host.contains(frames[i])) continue;
+        try {
+          var d = frames[i].contentDocument;
+          if (d && d.body) docs.push(d);
+        } catch (e) {}
+      }
+    } catch (e) {}
+    return docs;
+  }
+  function q(sel) {
+    if (!sel) return null;
+    var docs = getAccessibleDocs();
+    for (var i = 0; i < docs.length; i++) {
+      try {
+        var hit = docs[i].querySelector(sel);
+        if (hit) return hit;
+      } catch (e) {}
+    }
+    return null;
+  }
+  function readSideBetsAcrossDocs() {
+    var docs = getAccessibleDocs();
+    var best = readSideBets({selectors: cfg.sideSel, payoutSelectors: cfg.sidePayoutSel}, document, window);
+    for (var i = 1; i < docs.length; i++) {
+      var cand = readSideBets({selectors: cfg.sideSel, payoutSelectors: cfg.sidePayoutSel}, docs[i], docs[i].defaultView || window);
+      if (cand.availableCount > best.availableCount) best = cand;
+    }
+    return best;
+  }
   function fmtCard(c) { return c ? RANK_LABELS[c.rank - 1] + (c.suit || '') : 'not found'; }
   function cardSig(d, t) { return d && t ? d.rank + (d.suit || '') + '|' + t.rank + (t.suit || '') : null; }
 
@@ -1311,7 +1436,7 @@
     var nf = rt.netFeed && (nowMs - rt.netFeed.ts <= 15000) ? rt.netFeed : null;
 
     out.timer = parseTimer(txt('timer'));
-    out.balance = parseNum(txt('balance'));
+    out.balance = parseBalanceText(txt('balance'));
     out.dragon = parseNum(txt('dragon'));
     out.tiger = parseNum(txt('tiger'));
     var tie = parseNum(txt('tie')); out.tie = tie == null ? 0 : tie;
@@ -1355,10 +1480,14 @@
         }
       }
       if (!out.oddsOnlyDetected) {
-        var domOdds = detectPageOddsOnly(document, cfg.sel);
-        if (domOdds.oddsOnly) {
-          out.oddsOnlyDetected = true;
-          out.detectedOdds = domOdds.detectedOdds;
+        var docs = getAccessibleDocs();
+        for (var di = 0; di < docs.length; di++) {
+          var domOdds = detectPageOddsOnly(docs[di], cfg.sel);
+          if (domOdds.oddsOnly) {
+            out.oddsOnlyDetected = true;
+            out.detectedOdds = domOdds.detectedOdds;
+            break;
+          }
         }
       }
     }
@@ -1459,15 +1588,42 @@
     if (confirm) { await wait(150); confirm.click(); }
   }
 
-  async function tick() {
+  async function tick(isPeriodic) {
     var p = readPage(), now = Date.now();
+    // Always enforce Dry-Run when pool totals are missing (odds-only customer page)
+    if (!p.hasPoolTotals) {
+      rt.dryRun = true;
+    }
+
+    // Simulation mode fallback ONLY when Dry-Run is active & running on a customer odds-only page without site pool totals
+    var simActive = !p.hasPoolTotals && rt.dryRun && rt.running && !rt.killed;
+    if (simActive && isPeriodic) {
+      rt.simRound.timer -= 1;
+      if (rt.simRound.timer <= 0) {
+        rt.simRound.id += 1;
+        rt.simRound.timer = 15;
+        rt.simRound.dragon = Math.round((2500 + Math.random() * 8500) / 100) * 100;
+        rt.simRound.tiger = Math.round((2500 + Math.random() * 8500) / 100) * 100;
+        rt.simRound.tie = Math.round((200 + Math.random() * 800) / 50) * 50;
+      } else if (rt.simRound.timer > 3) {
+        rt.simRound.dragon += Math.random() < 0.5 ? 200 : 0;
+        rt.simRound.tiger += Math.random() < 0.5 ? 300 : 0;
+      }
+    }
+
+    var effectiveTimer = p.timer != null ? p.timer : (simActive ? rt.simRound.timer : null);
+
     // round tracking
     var rid = p.roundRaw && String(p.roundRaw).trim() ? String(p.roundRaw).trim().slice(0, 40) : null;
     if (!rid) {
-      if (rt.lastTimer != null && p.timer != null && p.timer > rt.lastTimer + 5) rt.roundId++;
-      rid = String(rt.roundId);
+      if (simActive && p.timer == null) {
+        rid = 'SIM-' + rt.simRound.id;
+      } else {
+        if (rt.lastTimer != null && effectiveTimer != null && effectiveTimer > rt.lastTimer + 5) rt.roundId++;
+        rid = (simActive ? 'SIM-' : '') + String(rt.roundId);
+      }
     }
-    rt.lastTimer = p.timer;
+    rt.lastTimer = effectiveTimer;
     var prevRoundId = rt.round.id;
     var rawSig = cardSig(p.dragonCard, p.tigerCard);
     if (rt.round.id !== rid) {
@@ -1482,12 +1638,8 @@
     // Transmit cards as soon as detected (even single card deal or when balance/points is 0)
     var sendDragonCard = !isStale && p.dragonCard ? p.dragonCard : null;
     var sendTigerCard = !isStale && p.tigerCard ? p.tigerCard : null;
-    var sideRead = readSideBets({selectors: cfg.sideSel, payoutSelectors: cfg.sidePayoutSel}, document, window);
+    var sideRead = readSideBetsAcrossDocs();
     rt.lastSide = sideRead;
-    // Always enforce Dry-Run when pool totals are missing (odds-only customer page)
-    if (!p.hasPoolTotals) {
-      rt.dryRun = true;
-    }
     // daily loss
     if (p.balance != null) {
       if (day.start == null) day.start = p.balance;
@@ -1497,30 +1649,36 @@
     var S = cfg.settings;
     rt.status = rt.killed
       ? 'KILLED'
-      : !p.hasPoolTotals && p.oddsOnlyDetected
-        ? 'Dry-Run Only (Odds page — no pool totals)'
-        : !p.ok
-          ? 'Selector error: ' + p.err.join(',')
-          : rt.running
-            ? (rt.dryRun ? 'Running (dry-run)' : (p.balance <= 0 ? 'LIVE (0 Pts Observer)' : 'LIVE running'))
-            : 'Stopped';
-    var tot = p.hasPoolTotals ? {Dragon: p.dragon, Tiger: p.tiger, Tie: p.tie} : {Dragon: 0, Tiger: 0, Tie: 0};
-    rt.last = {p: p, loss: loss, cards: (sendDragonCard || sendTigerCard) ? {dragon: sendDragonCard, tiger: sendTigerCard} : null};
+      : simActive
+        ? 'Dry-Run Simulation (No site pool totals)'
+        : !p.hasPoolTotals
+          ? 'Simulation / Dry-Run Ready (Odds-Only Page)'
+          : !p.ok
+            ? 'Selector error: ' + p.err.join(',')
+            : rt.running
+              ? (rt.dryRun ? 'Running (dry-run)' : (p.balance <= 0 ? 'LIVE (0 Pts Observer)' : 'LIVE running'))
+              : 'Stopped';
+    var tot = p.hasPoolTotals
+      ? {Dragon: p.dragon, Tiger: p.tiger, Tie: p.tie}
+      : simActive
+        ? {Dragon: rt.simRound.dragon, Tiger: rt.simRound.tiger, Tie: rt.simRound.tie}
+        : {Dragon: 0, Tiger: 0, Tie: 0};
+    rt.last = {p: p, loss: loss, simActive: simActive, effectiveTimer: effectiveTimer, simTot: simActive ? tot : null, cards: (sendDragonCard || sendTigerCard) ? {dragon: sendDragonCard, tiger: sendTigerCard} : null};
     var connOk = !!(dashOrigin() && target());
     var liveReport = buildLiveAutoSetupSummary(p, sideRead);
     send({
       type: 'state',
       timestamp: now,
       roundId: rid,
-      timer: p.timer || 0,
+      timer: effectiveTimer || 0,
       balance: p.balance || 0,
       dragonTotal: tot.Dragon,
       tigerTotal: tot.Tiger,
       tieTotal: tot.Tie,
       totalsSource: p.totalsSource,
-      oddsOnlyDetected: p.oddsOnlyDetected,
+      oddsOnlyDetected: p.oddsOnlyDetected || !p.hasPoolTotals,
       detectedOdds: p.detectedOdds,
-      running: rt.running && !rt.killed && p.ok && p.hasPoolTotals,
+      running: rt.running && !rt.killed && (p.hasPoolTotals ? p.ok : rt.dryRun),
       dryRun: rt.dryRun,
       statusText: rt.status.slice(0, 90),
       dragonCard: sendDragonCard,
@@ -1536,7 +1694,17 @@
       if (send(lastAutoSetupReport)) rt.reportSentToDash = true;
     }
     rt.msgs++;
-    // decision (strictly requires real pool totals from HBBEmitter, Exposure API, or DOM)
+    // Simulated Dry-Run decision when site has no pool totals (zero real clicks ever)
+    if (simActive && rt.dryRun && !rt.busy && effectiveTimer > 0 && effectiveTimer <= S.lastNSeconds && rt.round.bets < S.maxBetsPerRound) {
+      var simBalance = p.balance >= S.minBalance + S.betStep ? p.balance : 10000;
+      var simDec = decide(tot, S, simBalance, S.maxBetPerRound - rt.round.spent);
+      if (simDec) {
+        rt.round.bets++; rt.round.spent += simDec.amount; rt.round.own[simDec.side] += simDec.amount;
+        log('[sim-dry] ' + simDec.side + ' ' + simDec.amount + ' (' + simDec.reason + ')');
+        send({type: 'bet', side: simDec.side, amount: simDec.amount, roundId: rid, time: new Date().toTimeString().slice(0, 8), reason: '[SIM] ' + simDec.reason, verification: 'dry-run'});
+      }
+    }
+    // Real pool decision (strictly requires real pool totals from HBBEmitter, Exposure API, or DOM)
     if (rt.running && !rt.killed && p.ok && p.hasPoolTotals && !rt.busy && p.timer > 0 && p.timer <= S.lastNSeconds) {
       if (loss >= S.maxDailyLoss) { rt.running = false; log('Daily loss limit reached: stopped'); render(); return; }
       if (rt.round.bets >= S.maxBetsPerRound) return;
@@ -1549,7 +1717,7 @@
         if (!rt.dryRun) {
           await placeLive(dec.side, dec.amount);
           await wait(900);
-          var after = parseNum((q(cfg.sel.balance) || {}).textContent);
+          var after = parseBalanceText((q(cfg.sel.balance) || {}).textContent);
           var dropped = after != null && p.balance - after >= dec.amount * 0.99;
           verification = dropped ? 'live-verified' : 'live-unverified';
           if (!dropped) { rt.running = false; log('Balance did not drop: STOPPED, check manually'); }
@@ -1565,7 +1733,7 @@
   }
 
   // ---------- selector picker ----------
-  function selectorFor(el) { return cssPath(el, document); }
+  function selectorFor(el) { return cssPath(el, (el && el.ownerDocument) || document); }
   document.addEventListener('click', function (e) {
     if (!rt.pick) return;
     if (ui.host.contains(e.target) || e.composedPath().indexOf(ui.host) > -1) return;
@@ -1628,9 +1796,16 @@
     el.querySelector('[data-a=start]').onclick = function () {
       if (rt.killed) { log('Reset kill first'); return render(); }
       var p = readPage();
-      if (!p.ok) { log('Cannot start: fix selectors (' + p.err.join(',') + ')'); return render(); }
-      if (!rt.dryRun && !dashOrigin()) { log('Cannot start LIVE without dashboard URL'); return render(); }
-      rt.running = true; log('Started'); render();
+      if (!rt.dryRun) {
+        if (!p.hasPoolTotals) { log('Cannot start LIVE: no pool totals (connect HBBEmitter or Exposure API)'); return render(); }
+        if (!p.ok) { log('Cannot start LIVE: fix selectors (' + p.err.join(',') + ')'); return render(); }
+        if (!dashOrigin()) { log('Cannot start LIVE without dashboard URL'); return render(); }
+      } else if (!p.hasPoolTotals) {
+        log('Started Dry-Run Simulation (live balance' + (p.timer != null ? ' + live timer' : ' + 15s sim timer') + ')');
+      } else {
+        log('Started (Dry-Run)');
+      }
+      rt.running = true; render();
     };
     el.querySelector('[data-a=stop]').onclick = function () { rt.running = false; log('Stopped'); render(); };
     el.querySelector('[data-a=unkill]').onclick = function () { rt.killed = false; log('Kill reset (still stopped, dry-run)'); render(); };
@@ -1680,7 +1855,7 @@
     el.querySelector('[data-l=enabled]').checked = cfg.login.enabled;
     el.querySelector('[data-l=user]').value = cfg.login.user;
     el.querySelector('[data-l=pass]').value = cfg.login.pass;
-    el.querySelector('[data-a=auto]').onclick = function () { runAutoSetup(); };
+    el.querySelector('[data-a=auto]').onclick = function () { runAutoSetup(true); };
     Array.prototype.forEach.call(el.querySelectorAll('input[data-g]'), function (i) { i.value = (cfg[i.getAttribute('data-g')] || {})[i.getAttribute('data-f')] || ''; });
     Array.prototype.forEach.call(el.querySelectorAll('[data-pick]'), function (b) {
       b.onclick = function () {
@@ -1701,7 +1876,7 @@
     };
     el.querySelector('[data-a=test]').onclick = function () {
       var p = readPage();
-      var sb = readSideBets({selectors: cfg.sideSel, payoutSelectors: cfg.sidePayoutSel}, document, window);
+      var sb = readSideBetsAcrossDocs();
       el.querySelector('[data-k=test]').textContent =
         'dragonCard: ' + fmtCard(p.dragonCard) + ' | tigerCard: ' + fmtCard(p.tigerCard) + '\n' +
         'sideBets active: ' + sb.availableCount + '/' + sb.totalCount +
@@ -1734,13 +1909,16 @@
     var sideInfo = rt.lastSide
       ? 'Side bets: ' + rt.lastSide.availableCount + '/' + rt.lastSide.totalCount + ' active'
       : 'Side bets: awaiting read (0/35)';
-    $('status').innerHTML = '<b>' + esc(rt.status) + '</b><br>Timer ' + (p && p.timer != null ? p.timer + 's' : '?') + ' | Balance ' + (p && p.balance != null ? p.balance : '?') +
-      '<br>D ' + (p && p.dragon != null ? p.dragon : '?') + ' | T ' + (p && p.tiger != null ? p.tiger : '?') + ' | Tie ' + (p ? p.tie : '?') +
+    var shownTimer = l && l.effectiveTimer != null ? l.effectiveTimer + (p && p.timer != null ? 's' : 's (sim)') : (p && p.timer != null ? p.timer + 's' : 'Auto (Dry-Run)');
+    var shownD = p && p.dragon != null ? p.dragon : (l && l.simTot ? l.simTot.Dragon + ' (sim)' : 'Odds only');
+    var shownT = p && p.tiger != null ? p.tiger : (l && l.simTot ? l.simTot.Tiger + ' (sim)' : 'Odds only');
+    $('status').innerHTML = '<b>' + esc(rt.status) + '</b><br>Timer ' + esc(shownTimer) + ' | Balance ' + (p && p.balance != null ? p.balance : '?') +
+      '<br>D ' + esc(shownD) + ' | T ' + esc(shownT) + ' | Tie ' + (p ? p.tie : '?') +
       '<br>' + esc(cardsText) + ' | ' + esc(sideInfo) +
       '<br>Round ' + esc(rt.round.id) + ': bets ' + rt.round.bets + ', spent ' + rt.round.spent + ' | Day loss ' + (l ? l.loss : 0) + ' / ' + cfg.settings.maxDailyLoss;
     var live = $('live'); live.className = 'card' + (rt.dryRun ? '' : ' warn');
     live.innerHTML = !p || !p.hasPoolTotals
-      ? '<span class="ok"><b>Simulation / Dry-Run Only:</b> Customer page shows Odds only (no total stakes). Add backend <b>HBBEmitter</b> or <b>Exposure API</b> for pool totals.</span>'
+      ? '<span class="ok"><b>Simulation / Dry-Run Only:</b> Customer page shows Odds only (no total stakes). Press <b>Start</b> for safe Dry-Run Simulation, or connect <b>HBBEmitter</b> / <b>Exposure API</b> for real pool totals.</span>'
       : rt.dryRun
         ? '<span class="ok">DRY-RUN: no clicks are made, bets are only reported (source: ' + esc(p.totalsSource) + ').</span>'
         : '<b>LIVE ARMED: real clicks on this page.</b>';
@@ -1750,9 +1928,12 @@
     var rep = ui.root.querySelector('[data-k=autoRep]'); if (rep) rep.textContent = autoRepText;
     var mp = ui.root.querySelector('[data-k=missingPicks]');
     if (mp) {
+      var isOddsOnlyMode = Boolean((p && p.oddsOnlyDetected && !p.hasPoolTotals) || (lastAutoSetupReport && lastAutoSetupReport.oddsOnlyDetected && !(p && p.hasPoolTotals)));
       var missMain = [];
       ['timer', 'balance', 'dragon', 'tiger', 'tie'].forEach(function (k) {
-        if (!cfg.sel[k] && !(p && p.hasPoolTotals && (k === 'dragon' || k === 'tiger'))) missMain.push({group: 'sel', key: k, label: k});
+        var coveredByApi = Boolean(p && p.hasPoolTotals && (k === 'dragon' || k === 'tiger'));
+        var unpickableOddsOnly = isOddsOnlyMode && (k === 'dragon' || k === 'tiger' || k === 'tie');
+        if (!cfg.sel[k] && !coveredByApi && !unpickableOddsOnly) missMain.push({group: 'sel', key: k, label: k});
       });
       ['dragonBtn', 'tigerBtn', 'tieBtn'].forEach(function (k) {
         if (!cfg.bet[k]) missMain.push({group: 'bet', key: k, label: k});
@@ -1798,6 +1979,8 @@
   var autoRepText = 'Not run yet.';
   var lastAutoSetupReport = null;
   var lastAutoRunAt = 0;
+  var lastAutoSetupSig = '';
+  var autoSetupRetries = 0;
 
   function hasCoreSetupComplete() {
     return Boolean(
@@ -1853,7 +2036,7 @@
       sideTotalCount: sb.totalCount,
       sideMissing: sideMissingKeys,
       totalsSource: p.totalsSource || 'none',
-      oddsOnlyDetected: Boolean(p.oddsOnlyDetected),
+      oddsOnlyDetected: Boolean(p.oddsOnlyDetected || !p.hasPoolTotals),
       detectedOdds: p.detectedOdds || undefined,
       mainFound: {
         timer: Boolean(cfg.sel.timer || p.timer != null),
@@ -1871,9 +2054,29 @@
     };
   }
 
-  function runAutoSetup() {
+  function runAutoSetup(isManual) {
     lastAutoRunAt = Date.now();
-    var r = autoDetect(document), i;
+    var docs = getAccessibleDocs();
+    var merged = {sel: {}, bet: {}, sideSel: {}, chips: '', found: [], sideFound: [], sideMissing: [], sideExtendedFound: [], sideExtendedMissing: [], missing: [], oddsOnlyDetected: false, detectedOdds: {Dragon: null, Tiger: null, Tie: null}};
+    for (var di = 0; di < docs.length; di++) {
+      var dr = autoDetect(docs[di]);
+      Object.keys(dr.sel).forEach(function (k) { if (!merged.sel[k]) { merged.sel[k] = dr.sel[k]; } });
+      Object.keys(dr.bet).forEach(function (k) { if (!merged.bet[k]) { merged.bet[k] = dr.bet[k]; } });
+      Object.keys(dr.sideSel || {}).forEach(function (k) { if (!merged.sideSel[k]) merged.sideSel[k] = dr.sideSel[k]; });
+      if (!merged.chips && dr.chips) merged.chips = dr.chips;
+      dr.found.forEach(function (f) {
+        if (!merged.found.some(function (x) { return x.key === f.key; })) merged.found.push(f);
+      });
+      if (dr.oddsOnlyDetected) merged.oddsOnlyDetected = true;
+      if (dr.detectedOdds) {
+        if (merged.detectedOdds.Dragon == null && dr.detectedOdds.Dragon != null) merged.detectedOdds.Dragon = dr.detectedOdds.Dragon;
+        if (merged.detectedOdds.Tiger == null && dr.detectedOdds.Tiger != null) merged.detectedOdds.Tiger = dr.detectedOdds.Tiger;
+        if (merged.detectedOdds.Tie == null && dr.detectedOdds.Tie != null) merged.detectedOdds.Tie = dr.detectedOdds.Tie;
+      }
+      if (!merged.sideFound.length && dr.sideFound.length) merged.sideFound = dr.sideFound;
+      if (!merged.sideExtendedFound.length && dr.sideExtendedFound.length) merged.sideExtendedFound = dr.sideExtendedFound;
+    }
+    var r = merged, i;
     Object.keys(r.sel).forEach(function (k) { cfg.sel[k] = r.sel[k]; });
     Object.keys(r.bet).forEach(function (k) { cfg.bet[k] = r.bet[k]; });
     Object.keys(r.sideSel || {}).forEach(function (k) { cfg.sideSel[k] = r.sideSel[k]; });
@@ -1884,7 +2087,7 @@
     if (r.chips) cfg.chips = r.chips;
     save();
     var p = readPage(), lines = [];
-    var sb = readSideBets({selectors: cfg.sideSel, payoutSelectors: cfg.sidePayoutSel}, document, window);
+    var sb = readSideBetsAcrossDocs();
     rt.lastSide = sb;
     for (i = 0; i < r.found.length; i++) lines.push('OK  ' + r.found[i].key + ' -> "' + r.found[i].preview + '" (' + r.found[i].why + ')');
     var missingAll = [];
@@ -1894,12 +2097,12 @@
     ['dragonBtn', 'tigerBtn', 'tieBtn'].forEach(function (k) {
       if (!cfg.bet[k]) missingAll.push(k);
     });
-    if (p.oddsOnlyDetected && !p.hasPoolTotals) {
-      lines.push('NOTE: Customer page shows ODDS only (no Dragon/Tiger total stakes to Pick). Use HBBEmitter or Exposure API URL; Dry-Run stays ON.');
+    if ((p.oddsOnlyDetected || r.oddsOnlyDetected) && !p.hasPoolTotals) {
+      lines.push('NOTE: Customer page shows ODDS only (no Dragon/Tiger total stakes to Pick). Use HBBEmitter or Exposure API URL; Dry-Run Simulation can Start immediately.');
     }
-    missingAll.forEach(function (k) { lines.push('MISSING ' + k + ((p.oddsOnlyDetected && (k === 'dragon' || k === 'tiger')) ? ' -> needs HBBEmitter / Exposure API (not Pickable on customer page)' : ' -> use Pick')); });
+    missingAll.forEach(function (k) { lines.push('MISSING ' + k + (((p.oddsOnlyDetected || r.oddsOnlyDetected) && (k === 'dragon' || k === 'tiger')) ? ' -> needs HBBEmitter / Exposure API (not Pickable on customer page)' : ' -> use Pick')); });
     lines.push('Side bets detected: ' + sb.availableCount + '/' + sb.totalCount);
-    lines.push(p.ok ? 'READ OK: timer ' + p.timer + 's, balance ' + p.balance + ', D ' + p.dragon + ', T ' + p.tiger + ', Tie ' + p.tie : 'Read not complete yet: ' + p.err.join(','));
+    lines.push(p.ok ? 'READ OK: timer ' + p.timer + 's, balance ' + p.balance + ', D ' + p.dragon + ', T ' + p.tiger + ', Tie ' + p.tie : 'Dry-Run Ready (missing DOM: ' + p.err.join(',') + ')');
     if (r.found.some(function (f) { return f.group === 'bet'; })) lines.push('NOTE: bet buttons were found but never test-clicked. Stay in Dry-Run and test LIVE with the smallest bet first.');
     autoRepText = lines.join('\n');
 
@@ -1923,8 +2126,8 @@
       sideTotalCount: sb.totalCount,
       sideMissing: sideMissingKeys,
       totalsSource: p.totalsSource || 'none',
-      oddsOnlyDetected: Boolean(p.oddsOnlyDetected),
-      detectedOdds: p.detectedOdds || undefined,
+      oddsOnlyDetected: Boolean(p.oddsOnlyDetected || r.oddsOnlyDetected || !p.hasPoolTotals),
+      detectedOdds: p.detectedOdds || r.detectedOdds || undefined,
       mainFound: {
         timer: Boolean(cfg.sel.timer || p.timer != null),
         balance: Boolean(cfg.sel.balance),
@@ -1940,7 +2143,11 @@
       }
     };
     rt.reportSentToDash = send(lastAutoSetupReport);
-    log('Auto setup: ' + foundItems.length + ' found (' + sb.availableCount + '/' + sb.totalCount + ' side), ' + missingAll.length + ' core missing');
+    var sig = foundItems.join(',') + '|' + missingAll.join(',') + '|' + sb.availableCount;
+    if (isManual || sig !== lastAutoSetupSig) {
+      lastAutoSetupSig = sig;
+      log('Auto setup: ' + foundItems.length + ' found (' + sb.availableCount + '/' + sb.totalCount + ' side), ' + missingAll.length + ' missing');
+    }
     if (ui.root) { render(true); }
     return r;
   }
@@ -1963,11 +2170,11 @@
 
   buildUI(); render(true);
   if (PRESET.autoSetup) {
-    try { runAutoSetup(); } catch (e) { log('Auto setup error: ' + (e && e.message)); }
+    try { runAutoSetup(true); } catch (e) { log('Auto setup error: ' + (e && e.message)); }
     [2500, 9000, 22000].forEach(function (ms) {
       setTimeout(function () {
         if (!hasCoreSetupComplete() || hasBrokenSelector()) {
-          try { runAutoSetup(); } catch (e) { log('Auto setup error: ' + (e && e.message)); }
+          try { runAutoSetup(false); } catch (e) { log('Auto setup error: ' + (e && e.message)); }
         }
       }, ms);
     });
@@ -1986,18 +2193,19 @@
         if (!mutationTimer) {
           mutationTimer = setTimeout(function () {
             mutationTimer = null;
-            tick().catch(function () {});
+            tick(false).catch(function () {});
           }, 180);
         }
         if (!autoDetectTimer && (PRESET.autoSetup || Object.keys(cfg.sel).length > 0)) {
           autoDetectTimer = setTimeout(function () {
             autoDetectTimer = null;
-            if (Date.now() - lastAutoRunAt < 1800) return;
+            if (Date.now() - lastAutoRunAt < 5000) return;
             var broken = hasBrokenSelector();
-            if (broken || (PRESET.autoSetup && !hasCoreSetupComplete())) {
-              try { runAutoSetup(); } catch (e) { log('Auto re-detect error: ' + (e && e.message)); }
+            if (broken || (PRESET.autoSetup && !hasCoreSetupComplete() && autoSetupRetries < 3)) {
+              autoSetupRetries++;
+              try { runAutoSetup(false); } catch (e) { log('Auto re-detect error: ' + (e && e.message)); }
             }
-          }, 600);
+          }, 800);
         }
       });
       observer.observe(document.body, {childList: true, subtree: true, characterData: true, attributes: true});
@@ -2010,6 +2218,6 @@
         .then(function (j) { if (j) recordNetworkPayload(j); })
         .catch(function () {});
     }
-    tick().catch(function (e) { rt.running = false; log('Error: ' + (e && e.message)); });
+    tick(true).catch(function (e) { rt.running = false; log('Error: ' + (e && e.message)); });
   }, 1000);
 })();

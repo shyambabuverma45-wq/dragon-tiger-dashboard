@@ -57,6 +57,7 @@ interface Core {
     hasOddsOnly: boolean;
   };
   findLoginForm: (doc: Document) => LoginForm | null;
+  parseBalanceText: (text: string | null | undefined) => number | null;
   readSideBets: (opts: {selectors: Record<string, string>}, doc: Document, win: Window | null) => SideBetsReadResult;
 }
 
@@ -350,4 +351,36 @@ test('extractExposureFromPayload extracts real pool exposure while ignoring odds
   assert.equal(realRes.balance, 15000);
 });
 
+test('autoDetect & parseBalanceText read UP365 inline Balance:0.99, fractional <1 balances, multi-span & SVG timers', () => {
+  assert.equal(core.parseBalanceText('Balance:0.99'), 0.99);
+  assert.equal(core.parseBalanceText('Exp:0 Balance:0.99'), 0.99);
 
+  // Case 1: Inline leaf span matching UP365 screenshot header ("Balance:0.99", "Exp:0") + SVG timer
+  const docInline = page(`
+    <header>
+      <div class="user-bar"><span>Balance:0.99</span><span>Exp:0</span><span>OJK97</span></div>
+    </header>
+    <svg><text class="countdown">12</text></svg>
+    <div class="bet-box"><span class="label">Dragon</span><span class="odds">1.95</span></div>
+    <div class="bet-box"><span class="label">Tiger</span><span class="odds">1.95</span></div>
+  `);
+  const rInline = core.autoDetect(docInline);
+  assert.ok(rInline.sel.balance);
+  assert.equal(core.parseBalanceText(docInline.querySelector(rInline.sel.balance)?.textContent), 0.99);
+  assert.ok(rInline.sel.timer);
+  assert.equal(docInline.querySelector(rInline.sel.timer)?.textContent?.trim(), '12');
+  assert.equal(rInline.oddsOnlyDetected, true);
+
+  // Case 2: Sibling elements with Exp:0 appearing before Balance:0.99 + multi-span timer
+  const docSiblings = page(`
+    <header>
+      <div><span>Exp:</span><span>0</span><span>Balance:</span><span>0.99</span></div>
+    </header>
+    <div class="timer"><span>1</span><span>4</span></div>
+  `);
+  const rSib = core.autoDetect(docSiblings);
+  assert.ok(rSib.sel.balance);
+  assert.equal(core.parseBalanceText(docSiblings.querySelector(rSib.sel.balance)?.textContent), 0.99);
+  assert.ok(rSib.sel.timer);
+  assert.equal(docSiblings.querySelector(rSib.sel.timer)?.textContent?.replace(/\s+/g, ''), '14');
+});
