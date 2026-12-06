@@ -56,6 +56,10 @@ export function computeCappedStrategyDecision(input: {
     return {side: null, amount: 0, reason: `Waiting for last ${settings.lastNSeconds}s window (timer=${timer}s).`};
   }
 
+  if (timer !== null && timer <= 0) {
+    return {side: null, amount: 0, reason: 'Betting is closed (timer=0).'};
+  }
+
   const diff = Math.abs(dragonTotal - tigerTotal);
   if (diff === 0) {
     if (settings.tieBetOnEqual && settings.tieBetAmount > 0) {
@@ -70,11 +74,11 @@ export function computeCappedStrategyDecision(input: {
   }
 
   if (settings.strategy === 'lowest') {
-    if (diff < settings.threshold) {
+    if (diff <= settings.threshold) {
       return {
         side: null,
         amount: 0,
-        reason: `Pool difference (${diff}) is below threshold (${settings.threshold}).`,
+        reason: `Pool difference (${diff}) is not above threshold (${settings.threshold}).`,
       };
     }
     const side = dragonTotal < tigerTotal ? 'Dragon' : 'Tiger';
@@ -126,8 +130,9 @@ export class SetupBotController {
   private lastSelfTest: SelfTestReport | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private tickInFlight = false;
-  private roundEntriesCount = new Map<string, number>();
-  private dailyLossAccumulated = 0;
+  private roundEntries = new Map<string, {count: number; spent: number}>();
+  // shortcut: in memory, so a server restart re-bases the day; store in the DB if restarts become routine
+  private dayStart: {day: string; balance: number} | null = null;
   private lastLiveSampleAt = 0;
   private siteAuthToken = '';
   private siteCookie = '';
@@ -1452,6 +1457,14 @@ export class SetupBotController {
     this.liveStrip.balance = snap.balance;
     this.liveStrip.lastError = '';
 
+    // Daily loss = drop from the first balance seen today (same rule as the userscript).
+    const today = new Date(nowMs).toDateString();
+    if (snap.balance !== null && this.dayStart?.day !== today) {
+      this.dayStart = {day: today, balance: snap.balance};
+    }
+    const dailyLoss =
+      snap.balance !== null && this.dayStart ? this.dayStart.balance - snap.balance : 0;
+
     if (this.liveStrip.manualOverride) {
       this.emitLiveUpdate();
       return;
@@ -1459,11 +1472,17 @@ export class SetupBotController {
 
     if (
       bundle.settings.circuitBreakerEnabled &&
-      this.dailyLossAccumulated >= bundle.settings.maxDailyLoss &&
+      dailyLoss >= bundle.settings.maxDailyLoss &&
       bundle.settings.maxDailyLoss > 0
     ) {
       this.stopBot('system', 'Circuit breaker: max daily loss reached.');
       this.liveStrip.lastError = 'Circuit breaker tripped: Max Daily Loss reached.';
+      this.emitLiveUpdate();
+      return;
+    }
+
+    if (snap.balance === null && !this.liveStrip.dryRun) {
+      this.liveStrip.lastError = 'Balance unavailable — LIVE entries paused (daily loss / min balance cannot be checked).';
       this.emitLiveUpdate();
       return;
     }
@@ -1473,8 +1492,8 @@ export class SetupBotController {
       return;
     }
 
-    const roundCount = this.roundEntriesCount.get(snap.roundId) ?? 0;
-    if (bundle.settings.duplicateEntryProtection && roundCount >= bundle.settings.maxEntriesPerRound) {
+    const round = this.roundEntries.get(snap.roundId) ?? {count: 0, spent: 0};
+    if (bundle.settings.duplicateEntryProtection && round.count >= bundle.settings.maxEntriesPerRound) {
       this.emitLiveUpdate();
       return;
     }
@@ -1489,13 +1508,23 @@ export class SetupBotController {
     });
 
     if (decision.side && decision.amount > 0) {
-      const capped = Math.min(decision.amount, bundle.settings.maxVpPerRound);
-      this.roundEntriesCount.set(snap.roundId, roundCount + 1);
-      await this.sendTestEntry('bot', {
-        side: decision.side,
-        amount: capped,
-        confirmed: true,
-      });
+      const {betStep, maxVpPerRound, minBalance} = bundle.settings;
+      let amount = Math.min(
+        decision.amount,
+        maxVpPerRound - round.spent,
+        snap.balance === null ? Infinity : snap.balance - minBalance
+      );
+      // Tie uses its own fixed amount, which may be smaller than betStep.
+      if (decision.side !== 'Tie' && betStep > 0) {
+        amount = Number((Math.floor((amount + 1e-9) / betStep) * betStep).toFixed(6));
+      }
+      if (amount > 0) {
+        this.roundEntries.set(snap.roundId, {count: round.count + 1, spent: round.spent + amount});
+        if (this.roundEntries.size > 50) {
+          this.roundEntries.delete(this.roundEntries.keys().next().value!);
+        }
+        await this.sendTestEntry('bot', {side: decision.side, amount, confirmed: true});
+      }
     }
 
     this.emitLiveUpdate();

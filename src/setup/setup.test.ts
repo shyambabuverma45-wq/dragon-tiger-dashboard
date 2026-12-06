@@ -19,7 +19,7 @@ import {
   validateExternalUrl,
 } from './crypto.ts';
 import {SetupDatabase} from './database.ts';
-import {capBetByLimit, computeCappedStrategyDecision} from './runner.ts';
+import {capBetByLimit, computeCappedStrategyDecision, SetupBotController} from './runner.ts';
 import {applyDriverMigrations, ensureAppSecret, MysqlSqlDriver} from './sqlDriver.ts';
 import type {SetupBootstrapState} from './types.ts';
 
@@ -245,6 +245,77 @@ test('bet limit cap enforces amount = min(difference, limit) and tie cap', () =>
 
   assert.equal(decision.side, 'Tiger');
   assert.equal(decision.amount, 1000);
+});
+
+test('server bot bets the LOWEST side and enforces step, round cap, min balance and max daily loss', async () => {
+  const site: {roundId: string; timer: number; d: number; t: number; balance: number | null} = {
+    roundId: 'R1', timer: 2, d: 5000, t: 4650, balance: 10000,
+  };
+  const bets: Array<{side: string; amount: number}> = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      if (req.method === 'POST') bets.push(JSON.parse(body));
+      res.writeHead(200, {'Content-Type': 'application/json'});
+      res.end(JSON.stringify(site));
+    });
+  });
+  serversToClose.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as {port: number}).port}`;
+
+  const db = new SetupDatabase({dbPath: ':memory:'});
+  dbsToClose.push(db);
+  const cur = db.getDiscovery();
+  db.saveDiscovery('t', {
+    endpoints: {...cur.endpoints, totalsUrl: `${base}/totals`, betUrl: `${base}/bet`},
+    fieldMapping: {
+      roundId: 'roundId', timer: 'timer', dragonTotal: 'd', tigerTotal: 't', tieTotal: '',
+      balance: 'balance', betSide: 'side', betAmount: 'amount',
+    },
+  });
+  const saved = db.saveSettingsBundle('t', {
+    betLimitPreset: '1000',
+    settings: {threshold: 100, betStep: 100, maxEntriesPerRound: 2, maxVpPerRound: 1200, minBalance: 500, maxDailyLoss: 3000},
+  });
+  assert.equal(saved.ok, true);
+
+  const bot = new SetupBotController(db, {workspaceRoot: process.cwd(), allowLoopbackForTest: true});
+  const strip = (bot as unknown as {liveStrip: {running: boolean; dryRun: boolean; lastError: string}}).liveStrip;
+  assert.equal(strip.dryRun, true, 'Dry-Run stays the default');
+  strip.running = true;
+  strip.dryRun = false; // mock site only
+  const tick = async (patch: Partial<typeof site>) => {
+    Object.assign(site, patch);
+    bets.length = 0;
+    await bot.tickBotLoop();
+    return bets.map((b) => `${b.side}:${b.amount}`);
+  };
+
+  assert.deepEqual(await tick({}), ['Tiger:300'], 'LOW side, 350 rounded down to betStep');
+  assert.deepEqual(await tick({d: 1000, t: 9000}), ['Dragon:900'], 'round cap 1200 minus 300 already spent');
+  assert.deepEqual(await tick({}), [], 'max 2 entries per round');
+  assert.deepEqual(await tick({roundId: 'R2', timer: 0}), [], 'betting closed');
+  assert.deepEqual(await tick({timer: 9}), [], 'outside last N seconds');
+  assert.deepEqual(await tick({timer: 2, d: 1000, t: 1100}), [], 'gap equal to threshold');
+  assert.deepEqual(await tick({d: 1000, t: 9000, balance: null}), [], 'LIVE without balance');
+  assert.match(strip.lastError, /Balance unavailable/);
+  assert.deepEqual(await tick({balance: 7001}), ['Dragon:1000'], 'loss 2999 is still under the limit');
+  assert.deepEqual(await tick({roundId: 'R3', balance: 7000}), [], 'loss 3000 trips the breaker');
+  assert.equal(strip.running, false);
+  assert.match(strip.lastError, /Max Daily Loss/);
+
+  // Restarting the same day does not clear the loss
+  strip.running = true;
+  assert.deepEqual(await tick({roundId: 'R4'}), []);
+  assert.equal(strip.running, false);
+
+  // Min balance is a reserve: a bet may never dip into it
+  db.saveSettingsBundle('t', {settings: {maxDailyLoss: 1_000_000}});
+  strip.running = true;
+  assert.deepEqual(await tick({roundId: 'R5', balance: 750}), ['Dragon:200']);
+  bot.dispose();
 });
 
 test('SSRF validator blocks loopback/private metadata URLs by default', () => {
