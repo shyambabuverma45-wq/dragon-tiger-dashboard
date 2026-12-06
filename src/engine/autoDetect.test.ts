@@ -21,6 +21,8 @@ interface Detected {
   sideExtendedFound?: Found[];
   sideExtendedMissing?: string[];
   missing: string[];
+  oddsOnlyDetected?: boolean;
+  detectedOdds?: {Dragon: number | null; Tiger: number | null; Tie: number | null};
 }
 interface LoginForm {
   user: HTMLInputElement | null;
@@ -39,6 +41,21 @@ interface SideBetsReadResult {
 }
 interface Core {
   autoDetect: (doc: Document) => Detected;
+  detectPageOddsOnly: (
+    doc: Document,
+    selMap?: Record<string, string>
+  ) => {oddsOnly: boolean; detectedOdds: {Dragon: number | null; Tiger: number | null; Tie: number | null}};
+  extractExposureFromPayload: (payload: unknown) => {
+    dragonTotal: number | null;
+    tigerTotal: number | null;
+    tieTotal: number | null;
+    timer: number | null;
+    roundId: string | null;
+    balance: number | null;
+    detectedOdds: {Dragon: number | null; Tiger: number | null; Tie: number | null};
+    hasTotals: boolean;
+    hasOddsOnly: boolean;
+  };
   findLoginForm: (doc: Document) => LoginForm | null;
   readSideBets: (opts: {selectors: Record<string, string>}, doc: Document, win: Window | null) => SideBetsReadResult;
 }
@@ -264,4 +281,73 @@ test('autoDetect reads Dragon/Tiger Big, Small, Odd, Even, Red, Black, and Suite
   assert.equal(read.totals.tiger.black, null);
   assert.equal(read.availability['dragon.odd'].status, 'missing_selector');
 });
+
+test('autoDetect & detectPageOddsOnly recognize customer odds-only page without confusing odds for pool totals', () => {
+  const oddsOnlyDoc = page(`
+    <header><span class="wallet-balance">₹ 2,500</span><span class="round-no">MID-9981</span></header>
+    <div class="bet-box"><span class="label">Dragon</span><span class="odds">1.95</span></div>
+    <div class="bet-box"><span class="label">Tie</span><span class="odds">1:8</span></div>
+    <div class="bet-box"><span class="label">Tiger</span><span class="odds">1.95</span></div>
+    <div class="chips"><button class="chip">10</button><button class="chip">100</button></div>
+  `);
+
+  const r = core.autoDetect(oddsOnlyDoc);
+  assert.equal(r.sel.dragon, undefined);
+  assert.equal(r.sel.tiger, undefined);
+  assert.ok(r.missing.includes('dragon'));
+  assert.ok(r.missing.includes('tiger'));
+  assert.equal(r.oddsOnlyDetected, true);
+  assert.equal(r.detectedOdds?.Dragon, 1.95);
+  assert.equal(r.detectedOdds?.Tiger, 1.95);
+  assert.equal(r.detectedOdds?.Tie, 9);
+
+  // Page with real pool totals must NOT flag oddsOnlyDetected
+  const fullDoc = page(TABLE_A);
+  const fullRes = core.autoDetect(fullDoc);
+  assert.equal(fullRes.oddsOnlyDetected, false);
+});
+
+test('extractExposureFromPayload extracts real pool exposure while ignoring odds keys as totals', () => {
+  const oddsOnlyPayload = {
+    mid: 'DT-402',
+    timer: 11,
+    dragonOdds: 1.95,
+    tigerOdds: 1.95,
+    tieRate: 9,
+  };
+  const oddsRes = core.extractExposureFromPayload(oddsOnlyPayload);
+  assert.equal(oddsRes.hasTotals, false);
+  assert.equal(oddsRes.hasOddsOnly, true);
+  assert.equal(oddsRes.dragonTotal, null);
+  assert.equal(oddsRes.tigerTotal, null);
+  assert.equal(oddsRes.detectedOdds.Dragon, 1.95);
+  assert.equal(oddsRes.detectedOdds.Tiger, 1.95);
+  assert.equal(oddsRes.roundId, 'DT-402');
+  assert.equal(oddsRes.timer, 11);
+
+  const realExposurePayload = {
+    data: {
+      roundId: 'EXP-77',
+      countdown: 8,
+      balance: 15000,
+      dragonOdds: 1.95,
+      tigerOdds: 1.95,
+      exposure: {
+        dragon: 42500,
+        tiger: 19300,
+        tie: 1800,
+      },
+    },
+  };
+  const realRes = core.extractExposureFromPayload(realExposurePayload);
+  assert.equal(realRes.hasTotals, true);
+  assert.equal(realRes.hasOddsOnly, false);
+  assert.equal(realRes.dragonTotal, 42500);
+  assert.equal(realRes.tigerTotal, 19300);
+  assert.equal(realRes.tieTotal, 1800);
+  assert.equal(realRes.roundId, 'EXP-77');
+  assert.equal(realRes.timer, 8);
+  assert.equal(realRes.balance, 15000);
+});
+
 

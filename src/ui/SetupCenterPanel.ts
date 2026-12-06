@@ -5,6 +5,7 @@ import type {
   SetupStrategyRiskSettings,
   SetupUserRole,
 } from '../setup/types.ts';
+import {DEFAULT_SITE_ORIGIN} from './AutoSetupCard.ts';
 import {SetupApiError, SetupClient} from './setupClient.ts';
 
 export interface SetupCenterController {
@@ -220,7 +221,7 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
             </label>
             <label class="setup-field setup-field-optional">
               <span>Website Link (optional — Auto-Start Bot)</span>
-              <input class="text-input" type="url" name="siteUrl" value="${esc(s.connection.siteUrl)}" placeholder="https://your-site.example.com" />
+              <input class="text-input" type="url" name="siteUrl" value="${esc(s.connection.siteUrl || DEFAULT_SITE_ORIGIN)}" placeholder="${DEFAULT_SITE_ORIGIN}" />
             </label>
           </div>
           <div class="setup-checks-row">
@@ -251,7 +252,7 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
             </label>
             <label class="setup-field setup-field-optional">
               <span>Website Link (Auto-Start Bot after login)</span>
-              <input class="text-input" type="url" name="siteUrl" value="${esc(s.connection.siteUrl)}" placeholder="https://your-site.example.com" />
+              <input class="text-input" type="url" name="siteUrl" value="${esc(s.connection.siteUrl || DEFAULT_SITE_ORIGIN)}" placeholder="${DEFAULT_SITE_ORIGIN}" />
             </label>
             <label class="setup-field ${totpRequiredOnLogin ? '' : 'setup-field-optional'}">
               <span>2FA Code (if enabled)</span>
@@ -505,11 +506,11 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
     const c = s.connection;
     return `
       <form class="setup-form" data-form="connection">
-        <p class="setup-help">House / Site Username &amp; Password are <strong>OPTIONAL</strong> — leave blank to run with Website Link + Customer login only.</p>
+        <p class="setup-help">House / Site Username &amp; Password are <strong>OPTIONAL</strong> — leave blank to run with Website Link + Customer login only. (यदि साइट सर्वर-साइड जाँच पर HTTP 403 दे, तो <strong>Live / Import</strong> टैब के Userscript / Bookmarklet से अपने ब्राउज़र के ज़रिए जोड़ें।)</p>
         <div class="setup-form-grid">
           <label class="setup-field">
             <span>Website URL</span>
-            <input class="text-input" name="siteUrl" type="url" required value="${esc(c.siteUrl)}" placeholder="https://your-site.example.com" />
+            <input class="text-input" name="siteUrl" type="url" required value="${esc(c.siteUrl || DEFAULT_SITE_ORIGIN)}" placeholder="${DEFAULT_SITE_ORIGIN}" />
           </label>
           <label class="setup-field">
             <span>House / Site Username (optional) ${c.hasHouseUsername ? '(saved encrypted)' : ''}</span>
@@ -1028,7 +1029,7 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
             <div class="setup-form-grid">
               <label class="setup-field">
                 <span>Website Link</span>
-                <input class="text-input" type="url" name="siteUrl" required value="${esc(s.connection.siteUrl)}" placeholder="https://your-site.example.com" />
+                <input class="text-input" type="url" name="siteUrl" required value="${esc(s.connection.siteUrl || DEFAULT_SITE_ORIGIN)}" placeholder="${DEFAULT_SITE_ORIGIN}" />
               </label>
               <label class="setup-field">
                 <span>Bet Limit Preset</span>

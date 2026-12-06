@@ -39,6 +39,7 @@ import type {
   SimulationSettings,
   SimulationSnapshot,
   Suit,
+  TotalsSourceMode,
 } from '../types.ts';
 import {
   createDefaultSideBetSettings,
@@ -679,6 +680,8 @@ export class DragonTigerEngine {
   private liveLastStateDedupSig = '';
   private sideBetHistory: SideBetRoundRecord[] = [];
   private liveAutoSetupReport: AutoSetupReport | null = null;
+  private liveTotalsSource: TotalsSourceMode = 'none';
+  private liveOddsOnlyDetected = false;
   private liveSettingsAutoPushed = false;
   private liveLastCoreChangeAt: number | null = null;
   private liveDryRunRoundsCompleted = 0;
@@ -1145,6 +1148,27 @@ export class DragonTigerEngine {
       typeof data.sideDetectedCount === 'number' && Number.isFinite(data.sideDetectedCount)
         ? Math.max(0, Math.min(sideTotalCount, Math.round(data.sideDetectedCount)))
         : 0;
+    const rawSource = data.totalsSource;
+    const totalsSource: TotalsSourceMode =
+      rawSource === 'dom' ||
+      rawSource === 'exposure_api' ||
+      rawSource === 'emitter' ||
+      rawSource === 'none'
+        ? rawSource
+        : Boolean(mfRaw.dragon) && Boolean(mfRaw.tiger)
+          ? 'dom'
+          : 'none';
+    const oddsRaw =
+      data.detectedOdds && typeof data.detectedOdds === 'object'
+        ? (data.detectedOdds as Record<string, unknown>)
+        : null;
+    const detectedOdds = oddsRaw
+      ? {
+          Dragon: sanitizeNullableNonNeg(oddsRaw.Dragon),
+          Tiger: sanitizeNullableNonNeg(oddsRaw.Tiger),
+          Tie: sanitizeNullableNonNeg(oddsRaw.Tie),
+        }
+      : undefined;
     return {
       timestamp:
         typeof data.timestamp === 'number' && Number.isFinite(data.timestamp)
@@ -1160,6 +1184,9 @@ export class DragonTigerEngine {
       sideDetectedCount,
       sideTotalCount,
       sideMissing: toStrArr(data.sideMissing),
+      totalsSource,
+      oddsOnlyDetected: Boolean(data.oddsOnlyDetected),
+      detectedOdds,
       mainFound: {
         timer: Boolean(mfRaw.timer),
         balance: Boolean(mfRaw.balance),
@@ -1290,6 +1317,35 @@ export class DragonTigerEngine {
       this.liveAutoSetupReport = this.parseAutoSetupReport(
         data.autoSetupReport as Record<string, unknown>
       );
+      if (this.liveAutoSetupReport.totalsSource) {
+        this.liveTotalsSource = this.liveAutoSetupReport.totalsSource;
+      }
+      if (typeof this.liveAutoSetupReport.oddsOnlyDetected === 'boolean') {
+        this.liveOddsOnlyDetected = this.liveAutoSetupReport.oddsOnlyDetected;
+      }
+    }
+    if (
+      data.totalsSource === 'dom' ||
+      data.totalsSource === 'exposure_api' ||
+      data.totalsSource === 'emitter' ||
+      data.totalsSource === 'none'
+    ) {
+      this.liveTotalsSource = data.totalsSource;
+    }
+    if (typeof data.oddsOnlyDetected === 'boolean') {
+      this.liveOddsOnlyDetected = data.oddsOnlyDetected;
+    } else if (
+      this.liveTotalsSource === 'emitter' ||
+      this.liveTotalsSource === 'exposure_api'
+    ) {
+      this.liveOddsOnlyDetected = false;
+    }
+    // Enforce Dry-Run if page explicitly reports odds-only or no pool totals
+    if (
+      (this.liveOddsOnlyDetected || this.liveAutoSetupReport?.totalsSource === 'none') &&
+      this.liveTotalsSource === 'none'
+    ) {
+      this.liveDryRun = true;
     }
 
     const hasRoundId = data.roundId !== undefined && data.roundId !== null;
@@ -2346,6 +2402,8 @@ export class DragonTigerEngine {
       messageCount: this.liveMessageCount,
       settingsSynced: this.liveSettingsAutoPushed,
       autoSetupReport: this.liveAutoSetupReport,
+      totalsSource: this.liveTotalsSource,
+      oddsOnlyDetected: this.liveOddsOnlyDetected,
       lastPongAt: this.liveLastPongAt,
       lastPingLatencyMs: this.liveLastPingLatencyMs,
     };

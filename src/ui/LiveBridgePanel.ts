@@ -209,10 +209,14 @@ export function createLiveBridgePanel(
     },
     () => engine.setMode('LIVE')
   );
-  createAutoSetupCard(q('autoSetupMount'), (origin) => {
-    originInput.value = origin;
-    return lockOrigin();
-  });
+  createAutoSetupCard(
+    q('autoSetupMount'),
+    (origin) => {
+      originInput.value = origin;
+      return lockOrigin();
+    },
+    () => originInput.value
+  );
   createMobileUserscriptCard(q('mobileUserscriptMount'));
   createEmbedKitCard(q('embedKitMount'));
   const untip = wireTooltips(container);
@@ -265,6 +269,8 @@ export function createLiveBridgePanel(
         snap.live.settingsSynced,
         rep?.missing ?? [],
         rep?.sideMissing.length ?? 0,
+        rep?.totalsSource ?? snap.live.totalsSource ?? null,
+        rep?.oddsOnlyDetected ?? snap.live.oddsOnlyDetected ?? false,
       ]);
       if (reportSig !== lastReportSig) {
         lastReportSig = reportSig;
@@ -278,13 +284,47 @@ export function createLiveBridgePanel(
           autoSetupReportBox.innerHTML =
             '<span class="panel-sub">Open your game table after installing the script; Auto Setup reports found and missing selectors here automatically.</span>';
         } else {
-          reportBadge.textContent = rep.readOk ? 'read-ok: YES' : 'read-ok: Needs Pick';
+          const tSource =
+            (snap.live.totalsSource === 'emitter' ||
+            snap.live.totalsSource === 'exposure_api'
+              ? snap.live.totalsSource
+              : undefined) ??
+            rep.totalsSource ??
+            snap.live.totalsSource ??
+            'none';
+          const isOddsOnly =
+            tSource !== 'emitter' &&
+            tSource !== 'exposure_api' &&
+            Boolean(
+              (snap.live.oddsOnlyDetected ?? rep.oddsOnlyDetected) &&
+                tSource === 'none'
+            );
+          reportBadge.textContent = rep.readOk
+            ? 'read-ok: YES'
+            : isOddsOnly
+              ? 'Odds-Only · Dry-Run'
+              : 'read-ok: Needs Pick';
           reportBadge.className = rep.readOk ? 'badge badge-conn-ok' : 'badge badge-conn-stale';
           const missingItems = rep.missing;
           const missingSide = rep.sideMissing;
-          const summaryLine = `Found ${rep.found.length} selectors · Side bets: ${rep.sideDetectedCount}/${rep.sideTotalCount} detected · read-ok: ${rep.readOk ? 'true' : 'false'}${snap.live.settingsSynced ? ' · Handshake synced' : ''}`;
+          const summaryLine = `Found ${rep.found.length} selectors · Side bets: ${rep.sideDetectedCount}/${rep.sideTotalCount} detected · Totals source: ${tSource} · read-ok: ${rep.readOk ? 'true' : 'false'}${snap.live.settingsSynced ? ' · Handshake synced' : ''}`;
           let pickHtml = '';
-          if (missingItems.length > 0 || missingSide.length > 0) {
+          if (isOddsOnly) {
+            const pickableMissing = missingItems.filter((m) => m !== 'dragon' && m !== 'tiger');
+            const pickTagsHtml = pickableMissing
+              .map((m) => `<span class="autosetup-missing-tag">Pick ${escapeHtml(m)}</span>`)
+              .join('');
+            pickHtml = `
+              <div class="setup-warn-box">
+                <strong>Customer Odds-Only पेज:</strong> इस पेज पर Dragon/Tiger के कुल दांव (Total Stakes) नहीं दिखते — केवल Odds दिखते हैं, इसलिए Pick करने के लिए कोई कुल दांव नंबर नहीं है। कोड या Exposure API मिलने पर <strong>HBBEmitter</strong> से कुल दांव भेजें; तब तक बॉट केवल <strong>Simulation / Dry-Run</strong> में चलेगा।
+              </div>
+              ${
+                pickableMissing.length > 0
+                  ? `<div>Optional Pick items:</div><div class="autosetup-missing-tags">${pickTagsHtml}</div>`
+                  : ''
+              }
+            `;
+          } else if (missingItems.length > 0 || missingSide.length > 0) {
             const shownTags = missingItems
               .map((m) => `<span class="autosetup-missing-tag">Pick ${escapeHtml(m)}</span>`)
               .concat(

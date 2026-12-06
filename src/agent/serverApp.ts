@@ -243,7 +243,7 @@ export function createAgentExpressApp(opts?: {
   app.use('/api/setup', setup.router);
   registerOpenClawRoutes(app, () => memory.getSnapshot(), orchestrator);
 
-  app.get('/install/hbb.user.js', (req, res) => {
+  const serveInstallUserscript = (req: Request, res: Response) => {
     const site = typeof req.query.site === 'string' ? req.query.site : '';
     const publicScriptPath = path.join(workspaceRoot, 'public', 'hbb-mobile.user.js');
     const distScriptPath = path.join(workspaceRoot, 'dist', 'hbb-mobile.user.js');
@@ -268,6 +268,7 @@ export function createAgentExpressApp(opts?: {
     const built = buildInstallScript(baseScript, site, dashboardOrigin);
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     if (!built.ok) {
       res.status(400).type('text/plain').send(built.error);
       return;
@@ -278,7 +279,9 @@ export function createAgentExpressApp(opts?: {
       res.setHeader('Content-Disposition', 'attachment; filename="hbb-my-site.user.js"');
     }
     res.status(200).send(built.script);
-  });
+  };
+  app.get('/install/hbb.user.js', serveInstallUserscript);
+  app.get('/api/install/hbb.user.js', serveInstallUserscript);
 
   // Explicit allowlisted CORS only (never wildcard on authenticated routes)
   app.use('/api/agent', (req, res, next) => {

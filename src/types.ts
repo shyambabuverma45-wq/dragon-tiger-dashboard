@@ -284,6 +284,8 @@ export interface SideBetRoundRecord {
   totals: SideBetTotals;
 }
 
+export type TotalsSourceMode = 'dom' | 'exposure_api' | 'emitter' | 'none';
+
 export interface AutoSetupReport {
   timestamp: number;
   found: string[];
@@ -293,6 +295,13 @@ export interface AutoSetupReport {
   sideDetectedCount: number;
   sideTotalCount: number;
   sideMissing: string[];
+  totalsSource?: TotalsSourceMode;
+  oddsOnlyDetected?: boolean;
+  detectedOdds?: {
+    Dragon?: number | null;
+    Tiger?: number | null;
+    Tie?: number | null;
+  };
   mainFound: {
     timer: boolean;
     balance: boolean;
@@ -322,6 +331,8 @@ export interface LiveConnectionState {
   messageCount: number;
   settingsSynced: boolean;
   autoSetupReport: AutoSetupReport | null;
+  totalsSource?: TotalsSourceMode;
+  oddsOnlyDetected?: boolean;
   lastPongAt?: number | null;
   lastPingLatencyMs?: number | null;
 }

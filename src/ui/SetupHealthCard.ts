@@ -154,7 +154,19 @@ export function evaluateSetupHealth(
   }
 
   // 5. Totals read
+  const totalsSource =
+    (live.totalsSource === 'emitter' || live.totalsSource === 'exposure_api'
+      ? live.totalsSource
+      : undefined) ??
+    rep?.totalsSource ??
+    live.totalsSource ??
+    (rep?.mainFound.dragon && rep?.mainFound.tiger ? 'dom' : 'none');
+  const oddsOnlyDetected =
+    totalsSource === 'emitter' || totalsSource === 'exposure_api'
+      ? false
+      : Boolean(live.oddsOnlyDetected ?? rep?.oddsOnlyDetected);
   const dtMissing =
+    totalsSource === 'none' &&
     rep !== null &&
     (!rep.mainFound.dragon ||
       !rep.mainFound.tiger ||
@@ -170,6 +182,24 @@ export function evaluateSetupHealth(
       level: 'warn',
       badgeText: 'Waiting',
       hint: 'Waiting for Dragon, Tiger, and Tie stake totals from your table.',
+    };
+  } else if (totalsSource === 'emitter' || totalsSource === 'exposure_api') {
+    totalsRow = {
+      key: 'totals',
+      label: 'Totals read',
+      level: 'ok',
+      badgeText: totalsSource === 'emitter' ? 'HBBEmitter' : 'Exposure API',
+      hint: `D ${snap.totalStakes.Dragon} · T ${snap.totalStakes.Tiger} · Tie ${snap.totalStakes.Tie} (${
+        totalsSource === 'emitter' ? 'HBBEmitter feed' : 'Provider Exposure API'
+      }).`,
+    };
+  } else if (oddsOnlyDetected) {
+    totalsRow = {
+      key: 'totals',
+      label: 'Totals read',
+      level: 'warn',
+      badgeText: 'Odds Only · Dry-Run',
+      hint: 'Customer page shows odds only (no pool stake totals). Simulation / Dry-Run locked until HBBEmitter or Exposure API sends totals.',
     };
   } else if (dtMissing) {
     totalsRow = {

@@ -557,3 +557,131 @@ test('probeServerHealth and SetupClient check /api/healthz first, fall back to /
     cleanup();
   }
 });
+
+test('LiveSetupWizard pre-locks https://up365.pro by default, enables /api/install/hbb.user.js links, keeps Dry-Run ON, and rejects wildcard', async () => {
+  const {document, cleanup} = setupDom();
+  try {
+    const mount = document.getElementById('mount')!;
+    const engine = new DragonTigerEngine();
+    const wiz = createLiveSetupWizard(mount, {
+      engine,
+      lockSiteOrigin: (o) => engine.setLiveOrigin(o),
+      onSetDryRunGuard: () => {},
+      fetchHealthz: async () => true,
+      fetchDeploymentHealth: async () => ({
+        items: [{key: 'encryption_key', status: 'ok'}],
+      }),
+    });
+
+    await wiz.refreshServerHealth();
+    wiz.update(engine.getSnapshot(), true);
+
+    const snap = engine.getSnapshot();
+    assert.equal(snap.live.originValid, true);
+    assert.equal(snap.live.origin, 'https://up365.pro');
+    assert.equal(snap.live.dryRun, true);
+
+    const siteInput = mount.querySelector<HTMLInputElement>('[data-wiz="siteInput"]')!;
+    const downloadLink = mount.querySelector<HTMLAnchorElement>('[data-wiz="downloadLink"]')!;
+    const installBtn = mount.querySelector<HTMLButtonElement>('[data-wiz="installBtn"]')!;
+    const originCard = mount.querySelector<HTMLElement>('[data-wiz-diag="origin"]')!;
+
+    assert.equal(siteInput.value, 'https://up365.pro');
+    assert.equal(installBtn.disabled, false);
+    assert.match(downloadLink.href, /\/api\/install\/hbb\.user\.js\?site=https%3A%2F%2Fup365\.pro&download=1/);
+    assert.ok(originCard.classList.contains('wiz-item-ok'));
+    assert.match(originCard.textContent ?? '', /https:\/\/up365\.pro/);
+
+    // Wildcard '*' must still be rejected
+    siteInput.value = 'https://*.up365.pro';
+    mount.querySelector<HTMLButtonElement>('[data-wiz="saveSiteBtn"]')!.click();
+    const siteMsg = mount.querySelector<HTMLElement>('[data-wiz="siteMsg"]')!;
+    assert.ok(siteMsg.classList.contains('state-error'));
+    assert.equal(engine.getSnapshot().live.origin, 'https://up365.pro');
+
+    wiz.dispose();
+  } finally {
+    cleanup();
+  }
+});
+
+test('Wizard Step 4 explains odds-only customer page, keeps Step 7 locked until HBBEmitter/Exposure API delivers real totals', async () => {
+  const {document, cleanup} = setupDom();
+  try {
+    const mount = document.getElementById('mount')!;
+    const engine = new DragonTigerEngine();
+    const wiz = createLiveSetupWizard(mount, {
+      engine,
+      lockSiteOrigin: (o) => engine.setLiveOrigin(o),
+      onSetDryRunGuard: () => {},
+      fetchHealthz: async () => true,
+      fetchDeploymentHealth: async () => ({
+        items: [{key: 'encryption_key', status: 'ok'}],
+      }),
+    });
+
+    await wiz.refreshServerHealth();
+    const nowMs = Date.now();
+    const baseReady = makeReadySnapshot(nowMs);
+
+    // Odds-only customer page: dragon/tiger DOM totals absent + oddsOnlyDetected:true
+    const oddsSnap: SimulationSnapshot = {
+      ...baseReady,
+      live: {
+        ...baseReady.live,
+        totalsSource: 'none',
+        oddsOnlyDetected: true,
+        autoSetupReport: {
+          ...baseReady.live.autoSetupReport!,
+          readOk: false,
+          missing: ['dragon', 'tiger'],
+          totalsSource: 'none',
+          oddsOnlyDetected: true,
+          mainFound: {
+            ...baseReady.live.autoSetupReport!.mainFound,
+            dragon: false,
+            tiger: false,
+          },
+        },
+      },
+    };
+    wiz.update(oddsSnap, true);
+
+    const launchBtn = mount.querySelector<HTMLButtonElement>('[data-wiz="liveLaunchBtn"]')!;
+    const oddsNotice = mount.querySelector<HTMLElement>('[data-wiz="oddsNoticeBox"]')!;
+    const sourceBadge = mount.querySelector<HTMLElement>('[data-wiz="totalsSourceBadge"]')!;
+    const step4Summary = mount.querySelector<HTMLElement>('[data-wiz="stepSummary4"]')!;
+    const copyEmitterBtn = mount.querySelector<HTMLButtonElement>('[data-wiz="copyWizEmitterBtn"]')!;
+
+    assert.equal(launchBtn.disabled, true);
+    assert.ok(!oddsNotice.classList.contains('hidden'));
+    assert.match(step4Summary.textContent ?? '', /केवल Odds/);
+    assert.match(sourceBadge.textContent ?? '', /Odds-Only/);
+    assert.ok(copyEmitterBtn);
+
+    // Once HBBEmitter provides real totals, Step 4 turns green & Step 7 unlocks
+    const emitterSnap: SimulationSnapshot = {
+      ...baseReady,
+      live: {
+        ...baseReady.live,
+        totalsSource: 'emitter',
+        oddsOnlyDetected: false,
+        autoSetupReport: {
+          ...baseReady.live.autoSetupReport!,
+          totalsSource: 'emitter',
+          oddsOnlyDetected: false,
+        },
+      },
+    };
+    wiz.update(emitterSnap, true);
+
+    assert.equal(launchBtn.disabled, false);
+    assert.ok(oddsNotice.classList.contains('hidden'));
+    assert.equal(sourceBadge.textContent, 'Source: HBBEmitter');
+
+    wiz.dispose();
+  } finally {
+    cleanup();
+  }
+});
+

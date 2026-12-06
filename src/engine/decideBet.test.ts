@@ -1289,4 +1289,94 @@ test('Auto-handshake pushes settings once after origin lock + first valid HBB me
   assert.ok(health.every((r) => r.hint.length > 0));
 });
 
+test('DragonTigerEngine forces Dry-Run on odds-only customer page and switches cleanly when HBBEmitter supplies real totals', () => {
+  const engine = new DragonTigerEngine();
+  const origin = 'https://up365.pro';
+  engine.setLiveOrigin(origin);
+  engine.setMode('LIVE');
+
+  // Even if an external message claims dryRun:false while page is odds-only with no totalsSource,
+  // engine MUST force liveDryRun = true.
+  const ok1 = engine.handleBridgeMessage({
+    origin,
+    source: null,
+    data: {
+      source: 'HBB',
+      type: 'state',
+      timestamp: Date.now(),
+      roundId: 'DT-ODDS-1',
+      timer: 10,
+      balance: 5000,
+      dragonTotal: 0,
+      tigerTotal: 0,
+      tieTotal: 0,
+      totalsSource: 'none',
+      oddsOnlyDetected: true,
+      dryRun: false,
+      running: true,
+      autoSetupReport: {
+        timestamp: Date.now(),
+        found: ['balance', 'dragonBtn', 'tigerBtn'],
+        missing: ['timer', 'dragon', 'tiger'],
+        'read-ok': false,
+        oddsOnlyDetected: true,
+        totalsSource: 'none',
+        mainFound: {
+          timer: false,
+          balance: true,
+          dragon: false,
+          tiger: false,
+          tie: false,
+          dragonBtn: true,
+          tigerBtn: true,
+          tieBtn: false,
+        },
+      },
+    },
+  });
+  assert.equal(ok1, true);
+  const snapOdds = engine.getSnapshot();
+  assert.equal(snapOdds.live.dryRun, true);
+  assert.equal(snapOdds.live.oddsOnlyDetected, true);
+  assert.equal(snapOdds.live.totalsSource, 'none');
+
+  const healthOdds = evaluateSetupHealth(snapOdds, true);
+  const totalsRowOdds = healthOdds.find((r) => r.key === 'totals');
+  assert.equal(totalsRowOdds?.level, 'warn');
+  assert.match(totalsRowOdds?.badgeText ?? '', /Odds Only/i);
+
+  // Now backend/API sends real totals via HBBEmitter
+  const ok2 = engine.handleBridgeMessage({
+    origin,
+    source: null,
+    data: {
+      source: 'HBB',
+      type: 'state',
+      timestamp: Date.now(),
+      roundId: 'DT-EXP-2',
+      timer: 9,
+      balance: 5000,
+      dragonTotal: 34000,
+      tigerTotal: 19000,
+      tieTotal: 1200,
+      totalsSource: 'emitter',
+      oddsOnlyDetected: false,
+      dryRun: true,
+      running: true,
+    },
+  });
+  assert.equal(ok2, true);
+  const snapEmitter = engine.getSnapshot();
+  assert.equal(snapEmitter.live.totalsSource, 'emitter');
+  assert.equal(snapEmitter.live.oddsOnlyDetected, false);
+  assert.equal(snapEmitter.totalStakes.Dragon, 34000);
+  assert.equal(snapEmitter.totalStakes.Tiger, 19000);
+
+  const healthEmitter = evaluateSetupHealth(snapEmitter, true);
+  const totalsRowEmitter = healthEmitter.find((r) => r.key === 'totals');
+  assert.equal(totalsRowEmitter?.level, 'ok');
+  assert.equal(totalsRowEmitter?.badgeText, 'HBBEmitter');
+});
+
+
 

@@ -1,8 +1,10 @@
 import {normalizeOrigin} from '../engine/DragonTigerEngine.ts';
 import {escapeHtml} from './formatters.ts';
+import {buildWizardApiUrl} from './healthProbe.ts';
 import {createSettingTooltip} from './Tooltip.ts';
 import {buildPersonalizedScript} from './userscriptPreset.ts';
 
+export const DEFAULT_SITE_ORIGIN = 'https://up365.pro';
 const SITE_ORIGIN_STORAGE_KEY = 'hbb_site_origin';
 
 export type MobileBrowserKind =
@@ -169,10 +171,20 @@ function openInstallLink(url: string): void {
   a.remove();
 }
 
-export function buildInstallEndpoint(baseOrigin: string, validSiteOrigin: string, forDownload: boolean): string {
-  const origin = baseOrigin || window.location.origin;
+export function buildInstallEndpoint(
+  baseOrigin: string,
+  validSiteOrigin: string,
+  forDownload: boolean,
+  apiBaseOverride?: string
+): string {
   const dl = forDownload ? '&download=1' : '';
-  return `${origin}/install/hbb.user.js?site=${encodeURIComponent(validSiteOrigin)}${dl}`;
+  const pathAndQuery = `/api/install/hbb.user.js?site=${encodeURIComponent(validSiteOrigin)}${dl}`;
+  const envOrOverride = buildWizardApiUrl(pathAndQuery, apiBaseOverride);
+  if (/^https?:\/\//i.test(envOrOverride)) {
+    return envOrOverride;
+  }
+  const origin = baseOrigin || (typeof window !== 'undefined' ? window.location.origin : '');
+  return `${origin}${pathAndQuery}`;
 }
 
 export function buildBookmarkletCode(baseOrigin: string, validSiteOrigin: string): string {
@@ -182,7 +194,8 @@ export function buildBookmarkletCode(baseOrigin: string, validSiteOrigin: string
 
 export function createAutoSetupCard(
   container: HTMLElement,
-  lockSiteOrigin: (origin: string) => boolean
+  lockSiteOrigin: (origin: string) => boolean,
+  getFallbackOrigin?: () => string
 ): void {
   const dashOrigin = normalizeOrigin(window.location.origin);
   const inIframe = isRunningInIframe();
@@ -202,7 +215,7 @@ export function createAutoSetupCard(
     <p class="panel-sub">Only your site address is needed here. Your ID and password are typed once in the userscript panel on your own device and are never put in this dashboard, script URL, or script file.</p>
     <div class="field">
       <div class="field-label-row"><label for="as-site">Your site address</label></div>
-      <input id="as-site" type="url" class="text-input" placeholder="https://your-betting-site.com" autocomplete="off" data-as="site" />
+      <input id="as-site" type="url" class="text-input" placeholder="${DEFAULT_SITE_ORIGIN}" autocomplete="off" data-as="site" />
     </div>
     <div class="control-cluster">
       <button type="button" class="btn btn-accent" data-as="generate">Auto setup (1 tap)</button>
@@ -278,17 +291,20 @@ export function createAutoSetupCard(
   };
 
   const fetchPersonalizedScript = async (validOrigin: string): Promise<string> => {
-    const endpoint = buildInstallEndpoint(window.location.origin, validOrigin, false);
-    try {
-      const serverRes = await fetch(endpoint);
-      if (serverRes.ok) {
-        const text = await serverRes.text();
-        if (text.includes('__HBB_PRESET__')) {
-          return text;
+    const primaryEndpoint = buildInstallEndpoint(window.location.origin, validOrigin, false);
+    const legacyEndpoint = `${window.location.origin}/install/hbb.user.js?site=${encodeURIComponent(validOrigin)}`;
+    for (const endpoint of [primaryEndpoint, legacyEndpoint]) {
+      try {
+        const serverRes = await fetch(endpoint);
+        if (serverRes.ok) {
+          const text = await serverRes.text();
+          if (text.includes('__HBB_PRESET__')) {
+            return text;
+          }
         }
+      } catch {
+        // Fall through to next endpoint or static base file
       }
-    } catch {
-      // Fall through to static base file + local preset builder
     }
 
     const res = await fetch('/hbb-mobile.user.js');
@@ -547,7 +563,8 @@ export function createAutoSetupCard(
     );
   });
 
-  const savedOrigin = readSavedSiteOrigin();
+  const fallbackOrigin = getValidSiteOrigin(getFallbackOrigin?.() ?? '');
+  const savedOrigin = readSavedSiteOrigin() || fallbackOrigin || DEFAULT_SITE_ORIGIN;
   if (savedOrigin) {
     siteInput.value = savedOrigin;
     syncActionStates();

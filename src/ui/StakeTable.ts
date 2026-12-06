@@ -152,8 +152,15 @@ export function createStakeTable(container: HTMLElement): StakeTableController {
       }
 
       if (snap.totalTableStake <= 0) {
+        const src = snap.live.totalsSource ?? snap.live.autoSetupReport?.totalsSource;
+        const isOddsOnly =
+          src !== 'emitter' &&
+          src !== 'exposure_api' &&
+          Boolean(snap.live.oddsOnlyDetected ?? snap.live.autoSetupReport?.oddsOnlyDetected);
         barsEl.innerHTML =
-          '<div class="state-box">No stakes placed on this round yet. Add quick bets or wait for simulated players.</div>';
+          isLive && isOddsOnly
+            ? '<div class="state-box">कस्टमर पेज पर केवल Odds दिख रहे हैं — सभी खिलाड़ियों के कुल दांव HBBEmitter या Exposure API से जुड़ने पर दिखेंगे। अभी बॉट सुरक्षित Simulation / Dry-Run में है।</div>'
+            : '<div class="state-box">No stakes placed on this round yet. Add quick bets or wait for simulated players.</div>';
       } else {
         const maxStake = Math.max(
           100,

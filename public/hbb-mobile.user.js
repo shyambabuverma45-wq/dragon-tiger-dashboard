@@ -1026,7 +1026,127 @@
     });
 
     ['timer', 'balance', 'dragon', 'tiger'].forEach(function (k) { if (!res.sel[k]) res.missing.push(k); });
+    var oddsCheck = detectPageOddsOnly(doc, res.sel);
+    res.oddsOnlyDetected = oddsCheck.oddsOnly;
+    res.detectedOdds = oddsCheck.detectedOdds;
     return res;
+  }
+
+  function detectPageOddsOnly(doc, selMap) {
+    var out = {oddsOnly: false, detectedOdds: {Dragon: null, Tiger: null, Tie: null}};
+    if (!doc || !doc.body) return out;
+    var sMap = selMap || {};
+    if (sMap.dragon && sMap.tiger) return out;
+    var all = Array.prototype.filter.call(doc.body.querySelectorAll('*'), function (e) {
+      return !/^(SCRIPT|STYLE|NOSCRIPT|SVG|PATH|HEAD)$/i.test(e.tagName) && isShown(e);
+    });
+    function readSideOdds(sideWord) {
+      var re = new RegExp('^[^a-z\\d]*' + sideWord + '\\b[^a-z]{0,12}$', 'i');
+      for (var i = 0; i < all.length; i++) {
+        var el = all[i];
+        var txt = ownText(el) || (el.children.length === 0 ? flat(el.textContent) : '');
+        if (!txt || txt.length > 26 || !re.test(txt)) continue;
+        var p = el.parentElement;
+        for (var d = 0; p && d < 3; d++, p = p.parentElement) {
+          var leaves = p.querySelectorAll('*');
+          for (var j = 0; j < leaves.length; j++) {
+            var leaf = leaves[j];
+            if (leaf.children.length !== 0 || leaf === el || !isShown(leaf)) continue;
+            var lt = flat(leaf.textContent);
+            if (!lt || lt.length > 20) continue;
+            var ratio = lt.match(/^1\s*:\s*(\d+(?:\.\d+)?)$/);
+            if (ratio) return Number((1 + Number(ratio[1])).toFixed(2));
+            var h = hintOf(leaf) + ' ' + hintOf(leaf.parentElement);
+            var n = parsePayout(lt);
+            if (n != null && n >= 1.05 && n <= 50 && (/odds|payout|rate|ratio|multi/.test(h) || /^\d{1,2}\.\d{1,2}$/.test(lt))) {
+              return n;
+            }
+          }
+        }
+      }
+      return null;
+    }
+    var dOdds = readSideOdds('dragon');
+    var tOdds = readSideOdds('tiger');
+    var tieOdds = readSideOdds('tie');
+    if (dOdds != null) out.detectedOdds.Dragon = dOdds;
+    if (tOdds != null) out.detectedOdds.Tiger = tOdds;
+    if (tieOdds != null) out.detectedOdds.Tie = tieOdds;
+    if ((!sMap.dragon || !sMap.tiger) && (dOdds != null || tOdds != null)) {
+      out.oddsOnly = true;
+    }
+    return out;
+  }
+
+  function extractExposureFromPayload(payload, depth, acc) {
+    if (!acc) {
+      acc = {
+        dragonTotal: null, tigerTotal: null, tieTotal: null,
+        timer: null, roundId: null, balance: null,
+        dragonCard: null, tigerCard: null,
+        detectedOdds: {Dragon: null, Tiger: null, Tie: null},
+        hasOddsKey: false, hasTotals: false, hasOddsOnly: false
+      };
+    }
+    depth = depth || 0;
+    if (!payload || typeof payload !== 'object' || depth > 4) return acc;
+    if (Array.isArray(payload)) {
+      for (var ai = 0; ai < Math.min(payload.length, 20); ai++) {
+        extractExposureFromPayload(payload[ai], depth + 1, acc);
+      }
+      acc.hasTotals = acc.dragonTotal != null && acc.tigerTotal != null;
+      acc.hasOddsOnly = !acc.hasTotals && (acc.hasOddsKey || acc.detectedOdds.Dragon != null || acc.detectedOdds.Tiger != null);
+      return acc;
+    }
+    var keys = Object.keys(payload);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      var v = payload[k];
+      var kl = k.toLowerCase();
+      var isOddsKey = /odds|payout|rate|ratio|multi/.test(kl);
+      if (isOddsKey) acc.hasOddsKey = true;
+      var isPoolKey = /total|stake|pool|exposure|betamt|amount|volume|liability/.test(kl) && !isOddsKey;
+      var num = (typeof v === 'number' && isFinite(v) && v >= 0) ? v : (typeof v === 'string' && isNumText(v) ? parseNum(v) : null);
+
+      if (num != null) {
+        if (isPoolKey && /dragon/.test(kl) && acc.dragonTotal == null) acc.dragonTotal = num;
+        else if (isPoolKey && /tiger/.test(kl) && acc.tigerTotal == null) acc.tigerTotal = num;
+        else if (isPoolKey && /tie/.test(kl) && !/suited/.test(kl) && acc.tieTotal == null) acc.tieTotal = num;
+        else if (isOddsKey && /dragon/.test(kl) && num >= 1 && num <= 100 && acc.detectedOdds.Dragon == null) acc.detectedOdds.Dragon = num;
+        else if (isOddsKey && /tiger/.test(kl) && num >= 1 && num <= 100 && acc.detectedOdds.Tiger == null) acc.detectedOdds.Tiger = num;
+        else if (isOddsKey && /tie/.test(kl) && !/suited/.test(kl) && num >= 1 && num <= 100 && acc.detectedOdds.Tie == null) acc.detectedOdds.Tie = num;
+        else if (/^(timer|countdown|secondsleft|timeleft|time_remaining|remaintime)$/.test(kl) && acc.timer == null) acc.timer = Math.max(0, Math.floor(num));
+        else if (/^(balance|walletbalance|availablebalance|credits|funds)$/.test(kl) && acc.balance == null) acc.balance = num;
+      }
+      if ((typeof v === 'string' || typeof v === 'number') && /^(roundid|round_id|mid|marketid|gameid|period|issue|drawid)$/.test(kl) && acc.roundId == null) {
+        var rStr = String(v).trim();
+        if (rStr) acc.roundId = rStr.slice(0, 40);
+      }
+      if (typeof v === 'string' && /dragon.*card|dcard/.test(kl) && acc.dragonCard == null) {
+        var dc = parseCardText(v); if (dc && dc.rank != null) acc.dragonCard = dc;
+      }
+      if (typeof v === 'string' && /tiger.*card|tcard/.test(kl) && acc.tigerCard == null) {
+        var tc = parseCardText(v); if (tc && tc.rank != null) acc.tigerCard = tc;
+      }
+      if (v && typeof v === 'object') {
+        if ((kl === 'totals' || kl === 'pool' || kl === 'exposure' || kl === 'stakes' || kl === 'bets') && !Array.isArray(v)) {
+          var subD = v.dragon != null ? v.dragon : v.Dragon;
+          var subT = v.tiger != null ? v.tiger : v.Tiger;
+          var subTie = v.tie != null ? v.tie : v.Tie;
+          var nD = typeof subD === 'number' ? subD : parseNum(subD);
+          var nT = typeof subT === 'number' ? subT : parseNum(subT);
+          var nTie = typeof subTie === 'number' ? subTie : parseNum(subTie);
+          if (nD != null && isFinite(nD) && nD >= 0 && acc.dragonTotal == null) acc.dragonTotal = nD;
+          if (nT != null && isFinite(nT) && nT >= 0 && acc.tigerTotal == null) acc.tigerTotal = nT;
+          if (nTie != null && isFinite(nTie) && nTie >= 0 && acc.tieTotal == null) acc.tieTotal = nTie;
+        }
+        extractExposureFromPayload(v, depth + 1, acc);
+      }
+    }
+    acc.hasTotals = acc.dragonTotal != null && acc.tigerTotal != null;
+    acc.hasOddsOnly = !acc.hasTotals && (acc.hasOddsKey || acc.detectedOdds.Dragon != null || acc.detectedOdds.Tiger != null);
+    return acc;
   }
 
   function findLoginForm(doc) {
@@ -1062,6 +1182,8 @@
     isMarketElementAvailable: isMarketElementAvailable,
     readSideBets: readSideBets,
     autoDetect: autoDetect,
+    detectPageOddsOnly: detectPageOddsOnly,
+    extractExposureFromPayload: extractExposureFromPayload,
     findLoginForm: findLoginForm,
     cssPath: cssPath
   };
@@ -1076,11 +1198,12 @@
   var SIDE_SPECS = createSideBetSelectorConfig().concat(createExtendedSideBetSelectorConfig());
   // The dashboard Auto Setup Wizard rewrites the next line with your site and dashboard address.
   var PRESET = {dashboardUrl: '', autoSetup: false}; // __HBB_PRESET__
-  var cfg = {dashboardUrl: PRESET.dashboardUrl, sel: {}, bet: {}, sideSel: {}, sidePayoutSel: {}, chips: '', settings: DEFAULT_SETTINGS, login: {enabled: false, user: '', pass: ''}};
+  var cfg = {dashboardUrl: PRESET.dashboardUrl, exposureApiUrl: '', sel: {}, bet: {}, sideSel: {}, sidePayoutSel: {}, chips: '', settings: DEFAULT_SETTINGS, login: {enabled: false, user: '', pass: ''}};
   try {
     var saved = JSON.parse(store(true) || 'null');
     if (saved && typeof saved === 'object') {
       cfg.dashboardUrl = String(saved.dashboardUrl || PRESET.dashboardUrl || '');
+      cfg.exposureApiUrl = String(saved.exposureApiUrl || '');
       if (saved.login && typeof saved.login === 'object') {
         cfg.login = {enabled: saved.login.enabled === true, user: String(saved.login.user || '').slice(0, 120), pass: String(saved.login.pass || '').slice(0, 200)};
       }
@@ -1096,7 +1219,8 @@
   // runtime state (never persisted: every load is STOPPED + DRY-RUN)
   var rt = {running: false, dryRun: true, killed: false, status: 'Stopped', msgs: 0, lastTimer: null, roundId: 1,
     round: {id: null, bets: 0, spent: 0, own: {Dragon: 0, Tiger: 0, Tie: 0}, staleSig: null},
-    last: null, lastSide: null, busy: false, win: null, pick: null, log: []};
+    last: null, lastSide: null, busy: false, win: null, pick: null, log: [],
+    netFeed: null, emitterFeed: null};
   var day = (function () {
     var k = new Date().toDateString(), d = null;
     try { d = JSON.parse(sessionStorage.getItem('hbb_day') || 'null'); } catch (e) {}
@@ -1109,21 +1233,146 @@
   function fmtCard(c) { return c ? RANK_LABELS[c.rank - 1] + (c.suit || '') : 'not found'; }
   function cardSig(d, t) { return d && t ? d.rank + (d.suit || '') + '|' + t.rank + (t.suit || '') : null; }
 
+  // Read-only exposure bridge for backend HBBEmitter / provider API callback
+  window.HBBExposureBridge = {
+    pushTotals: function (data) {
+      if (!data || typeof data !== 'object') return false;
+      var parsed = extractExposureFromPayload(data);
+      if (!parsed.hasTotals) return false;
+      rt.emitterFeed = Object.assign({ts: Date.now()}, parsed);
+      return true;
+    }
+  };
+
+  function recordNetworkPayload(raw) {
+    try {
+      var obj = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (!obj || typeof obj !== 'object') return;
+      var ext = extractExposureFromPayload(obj);
+      if (ext.hasTotals || ext.hasOddsOnly || ext.timer != null || ext.dragonCard || ext.tigerCard) {
+        rt.netFeed = Object.assign({ts: Date.now()}, ext);
+      }
+    } catch (e) {}
+  }
+
+  // Strictly passive, read-only observer for fetch & WebSocket JSON messages
+  (function installPassiveObserver() {
+    try {
+      if (typeof window.fetch === 'function' && !window.__HBB_FETCH_HOOK__) {
+        window.__HBB_FETCH_HOOK__ = true;
+        var origFetch = window.fetch;
+        window.fetch = function () {
+          var p = origFetch.apply(this, arguments);
+          try {
+            p.then(function (res) {
+              try {
+                if (res && res.ok && typeof res.clone === 'function') {
+                  var ct = (res.headers && res.headers.get && res.headers.get('content-type')) || '';
+                  if (/json|text/i.test(ct)) {
+                    res.clone().text().then(function (txt) {
+                      if (txt && txt.length < 200000 && (txt[0] === '{' || txt[0] === '[')) recordNetworkPayload(txt);
+                    }).catch(function () {});
+                  }
+                }
+              } catch (e) {}
+            }).catch(function () {});
+          } catch (e) {}
+          return p;
+        };
+      }
+      if (typeof window.WebSocket === 'function' && window.WebSocket.prototype && !window.__HBB_WS_HOOK__) {
+        window.__HBB_WS_HOOK__ = true;
+        var OrigWS = window.WebSocket;
+        window.WebSocket = function (url, protocols) {
+          var ws = protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
+          try {
+            ws.addEventListener('message', function (ev) {
+              if (ev && typeof ev.data === 'string' && ev.data.length < 200000) recordNetworkPayload(ev.data);
+            });
+          } catch (e) {}
+          return ws;
+        };
+        window.WebSocket.prototype = OrigWS.prototype;
+      }
+    } catch (e) {}
+  })();
+
+  function isValidExposureUrl(u) {
+    if (!u || typeof u !== 'string') return false;
+    return /^https:\/\//i.test(u.trim()) || /^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(u.trim());
+  }
+
   // ---------- read page ----------
   function readPage() {
-    var out = {ok: true, err: [], timer: null, balance: null, dragon: null, tiger: null, tie: 0, roundRaw: null, dragonCard: null, tigerCard: null};
+    var out = {ok: true, hasPoolTotals: false, totalsSource: 'none', oddsOnlyDetected: false, detectedOdds: null, err: [], timer: null, balance: null, dragon: null, tiger: null, tie: 0, roundRaw: null, dragonCard: null, tigerCard: null};
     function txt(k) { var el = q(cfg.sel[k]); return el ? (el.value !== undefined && el.tagName === 'INPUT' ? el.value : el.textContent) : null; }
-    out.timer = parseTimer(txt('timer')); out.balance = parseNum(txt('balance'));
-    out.dragon = parseNum(txt('dragon')); out.tiger = parseNum(txt('tiger'));
+    var nowMs = Date.now();
+    var em = rt.emitterFeed && (nowMs - rt.emitterFeed.ts <= 15000) ? rt.emitterFeed : null;
+    var nf = rt.netFeed && (nowMs - rt.netFeed.ts <= 15000) ? rt.netFeed : null;
+
+    out.timer = parseTimer(txt('timer'));
+    out.balance = parseNum(txt('balance'));
+    out.dragon = parseNum(txt('dragon'));
+    out.tiger = parseNum(txt('tiger'));
     var tie = parseNum(txt('tie')); out.tie = tie == null ? 0 : tie;
     out.roundRaw = txt('roundId');
     out.dragonCard = cfg.sel.dragonCard ? parseCard(q(cfg.sel.dragonCard)) : null;
     out.tigerCard = cfg.sel.tigerCard ? parseCard(q(cfg.sel.tigerCard)) : null;
+
+    if (em && em.hasTotals) {
+      out.totalsSource = 'emitter';
+      out.dragon = em.dragonTotal;
+      out.tiger = em.tigerTotal;
+      if (em.tieTotal != null) out.tie = em.tieTotal;
+      if (out.timer == null && em.timer != null) out.timer = em.timer;
+      if (out.roundRaw == null && em.roundId != null) out.roundRaw = em.roundId;
+      if (out.balance == null && em.balance != null) out.balance = em.balance;
+      if (!out.dragonCard && em.dragonCard) out.dragonCard = em.dragonCard;
+      if (!out.tigerCard && em.tigerCard) out.tigerCard = em.tigerCard;
+    } else if (nf && nf.hasTotals) {
+      out.totalsSource = 'exposure_api';
+      out.dragon = nf.dragonTotal;
+      out.tiger = nf.tigerTotal;
+      if (nf.tieTotal != null) out.tie = nf.tieTotal;
+      if (out.timer == null && nf.timer != null) out.timer = nf.timer;
+      if (out.roundRaw == null && nf.roundId != null) out.roundRaw = nf.roundId;
+      if (out.balance == null && nf.balance != null) out.balance = nf.balance;
+      if (!out.dragonCard && nf.dragonCard) out.dragonCard = nf.dragonCard;
+      if (!out.tigerCard && nf.tigerCard) out.tigerCard = nf.tigerCard;
+    } else if (out.dragon != null && out.tiger != null) {
+      out.totalsSource = 'dom';
+    } else {
+      out.totalsSource = 'none';
+      if (nf) {
+        if (out.timer == null && nf.timer != null) out.timer = nf.timer;
+        if (out.roundRaw == null && nf.roundId != null) out.roundRaw = nf.roundId;
+        if (out.balance == null && nf.balance != null) out.balance = nf.balance;
+        if (!out.dragonCard && nf.dragonCard) out.dragonCard = nf.dragonCard;
+        if (!out.tigerCard && nf.tigerCard) out.tigerCard = nf.tigerCard;
+        if (nf.hasOddsOnly) {
+          out.oddsOnlyDetected = true;
+          out.detectedOdds = nf.detectedOdds;
+        }
+      }
+      if (!out.oddsOnlyDetected) {
+        var domOdds = detectPageOddsOnly(document, cfg.sel);
+        if (domOdds.oddsOnly) {
+          out.oddsOnlyDetected = true;
+          out.detectedOdds = domOdds.detectedOdds;
+        }
+      }
+    }
+
     // When account ID has 0 points / no balance or balance is not yet parsed, default balance to 0 so card reading and live tracking continue uninterrupted
     if (out.balance == null) {
       out.balance = 0;
     }
-    ['timer', 'dragon', 'tiger'].forEach(function (k) { if (out[k] == null) { out.ok = false; out.err.push(k); } });
+    out.hasPoolTotals = out.totalsSource !== 'none' && out.dragon != null && out.tiger != null;
+    if (out.totalsSource === 'none') {
+      ['timer', 'dragon', 'tiger'].forEach(function (k) { if (out[k] == null) { out.ok = false; out.err.push(k); } });
+    } else {
+      if (out.timer == null) { out.ok = false; out.err.push('timer'); }
+    }
     return out;
   }
 
@@ -1235,6 +1484,10 @@
     var sendTigerCard = !isStale && p.tigerCard ? p.tigerCard : null;
     var sideRead = readSideBets({selectors: cfg.sideSel, payoutSelectors: cfg.sidePayoutSel}, document, window);
     rt.lastSide = sideRead;
+    // Always enforce Dry-Run when pool totals are missing (odds-only customer page)
+    if (!p.hasPoolTotals) {
+      rt.dryRun = true;
+    }
     // daily loss
     if (p.balance != null) {
       if (day.start == null) day.start = p.balance;
@@ -1242,8 +1495,16 @@
     }
     var loss = p.balance != null && day.start != null ? Math.max(0, day.start - p.balance) : 0;
     var S = cfg.settings;
-    rt.status = rt.killed ? 'KILLED' : !p.ok ? 'Selector error: ' + p.err.join(',') : rt.running ? (rt.dryRun ? 'Running (dry-run)' : (p.balance <= 0 ? 'LIVE (0 Pts Observer)' : 'LIVE running')) : 'Stopped';
-    var tot = p.ok ? {Dragon: p.dragon, Tiger: p.tiger, Tie: p.tie} : {Dragon: 0, Tiger: 0, Tie: 0};
+    rt.status = rt.killed
+      ? 'KILLED'
+      : !p.hasPoolTotals && p.oddsOnlyDetected
+        ? 'Dry-Run Only (Odds page — no pool totals)'
+        : !p.ok
+          ? 'Selector error: ' + p.err.join(',')
+          : rt.running
+            ? (rt.dryRun ? 'Running (dry-run)' : (p.balance <= 0 ? 'LIVE (0 Pts Observer)' : 'LIVE running'))
+            : 'Stopped';
+    var tot = p.hasPoolTotals ? {Dragon: p.dragon, Tiger: p.tiger, Tie: p.tie} : {Dragon: 0, Tiger: 0, Tie: 0};
     rt.last = {p: p, loss: loss, cards: (sendDragonCard || sendTigerCard) ? {dragon: sendDragonCard, tiger: sendTigerCard} : null};
     var connOk = !!(dashOrigin() && target());
     var liveReport = buildLiveAutoSetupSummary(p, sideRead);
@@ -1256,7 +1517,10 @@
       dragonTotal: tot.Dragon,
       tigerTotal: tot.Tiger,
       tieTotal: tot.Tie,
-      running: rt.running && !rt.killed && p.ok,
+      totalsSource: p.totalsSource,
+      oddsOnlyDetected: p.oddsOnlyDetected,
+      detectedOdds: p.detectedOdds,
+      running: rt.running && !rt.killed && p.ok && p.hasPoolTotals,
       dryRun: rt.dryRun,
       statusText: rt.status.slice(0, 90),
       dragonCard: sendDragonCard,
@@ -1272,8 +1536,8 @@
       if (send(lastAutoSetupReport)) rt.reportSentToDash = true;
     }
     rt.msgs++;
-    // decision
-    if (rt.running && !rt.killed && p.ok && !rt.busy && p.timer > 0 && p.timer <= S.lastNSeconds) {
+    // decision (strictly requires real pool totals from HBBEmitter, Exposure API, or DOM)
+    if (rt.running && !rt.killed && p.ok && p.hasPoolTotals && !rt.busy && p.timer > 0 && p.timer <= S.lastNSeconds) {
       if (loss >= S.maxDailyLoss) { rt.running = false; log('Daily loss limit reached: stopped'); render(); return; }
       if (rt.round.bets >= S.maxBetsPerRound) return;
       var players = {Dragon: Math.max(0, tot.Dragon - rt.round.own.Dragon), Tiger: Math.max(0, tot.Tiger - rt.round.own.Tiger), Tie: Math.max(0, tot.Tie - rt.round.own.Tie)};
@@ -1372,6 +1636,11 @@
     el.querySelector('[data-a=unkill]').onclick = function () { rt.killed = false; log('Kill reset (still stopped, dry-run)'); render(); };
     el.querySelector('[data-a=dry]').onclick = function () {
       if (!rt.dryRun) { rt.dryRun = true; rt.running = false; log('Dry-run ON'); return render(); }
+      var pNow = readPage();
+      if (!pNow.hasPoolTotals) {
+        log('Cannot disable Dry-Run: Odds-only page (Dragon/Tiger pool totals unavailable). Connect HBBEmitter or Exposure API.');
+        return render();
+      }
       var need = ['dragonBtn', 'tigerBtn'].some(function (k) { return !cfg.bet[k]; }) || (!cfg.bet.amountInput && !cfg.chips);
       if (need) { log('Configure bet buttons and amount input/chips first (Setup tab)'); return render(); }
       var a = window.prompt('LIVE places real bets on this page. Only on a table you own or have permission to automate.\nType exactly: I CONFIRM LIVE');
@@ -1381,10 +1650,11 @@
   }
 
   function buildSetup() {
-    var el = ui.p.set, h = '<div class="card"><b>Auto Setup</b><br>Open the game table page, then tap the button. It finds the timer, balance, Dragon/Tiger/Tie totals, side bets, bet buttons and cards by itself. Keep Dry-Run ON and check with Test read.</div>' +
+    var el = ui.p.set, h = '<div class="card"><b>Auto Setup</b><br>Open the game table page, then tap the button. It finds timer, balance, Dragon/Tiger/Tie totals, side bets, bet buttons and cards. If this customer page only shows Odds (no total stakes), connect backend <b>HBBEmitter</b> or an <b>Exposure API URL</b> below; Dry-Run stays ON until totals exist.</div>' +
       '<button class="b go" data-a="auto" style="width:100%">Auto Setup (detect everything)</button><div class="card mono" data-k="autoRep">Not run yet.</div>' +
       '<div class="card" data-k="missingPicks"></div>' +
       '<label>Dashboard URL (https, your deployed HBB app)</label><input data-f="dashboardUrl" inputmode="url" placeholder="https://your-dashboard.example/">' +
+      '<label>Exposure API URL (optional, read-only GET JSON for Dragon/Tiger totals)</label><input data-f="exposureApiUrl" inputmode="url" placeholder="https://your-backend.example/api/exposure">' +
       '<div class="card" data-k="origin"></div><h4>Read selectors (tap Pick, then tap the number on the page)</h4>';
     SEL_KEYS.forEach(function (k) {
       var opt = k === 'roundId' || k === 'tie' || k === 'dragonCard' || k === 'tigerCard';
@@ -1405,6 +1675,7 @@
       '<div class="card mono" data-k="settings"></div>';
     el.innerHTML = h;
     el.querySelector('[data-f=dashboardUrl]').value = cfg.dashboardUrl;
+    el.querySelector('[data-f=exposureApiUrl]').value = cfg.exposureApiUrl || '';
     el.querySelector('[data-f=chips]').value = cfg.chips;
     el.querySelector('[data-l=enabled]').checked = cfg.login.enabled;
     el.querySelector('[data-l=user]').value = cfg.login.user;
@@ -1421,7 +1692,9 @@
     el.querySelector('[data-a=save]').onclick = function () {
       var u = el.querySelector('[data-f=dashboardUrl]').value.trim();
       if (u && !/^https:\/\//i.test(u) && !/^http:\/\/(localhost|127\.0\.0\.1)/i.test(u)) { el.querySelector('[data-k=test]').textContent = 'Dashboard URL must be https (or localhost).'; return; }
-      cfg.dashboardUrl = u; cfg.chips = el.querySelector('[data-f=chips]').value;
+      var exU = el.querySelector('[data-f=exposureApiUrl]').value.trim();
+      if (exU && !isValidExposureUrl(exU)) { el.querySelector('[data-k=test]').textContent = 'Exposure API URL must be https (or localhost).'; return; }
+      cfg.dashboardUrl = u; cfg.exposureApiUrl = exU; cfg.chips = el.querySelector('[data-f=chips]').value;
       cfg.login = {enabled: el.querySelector('[data-l=enabled]').checked, user: el.querySelector('[data-l=user]').value.trim().slice(0, 120), pass: el.querySelector('[data-l=pass]').value.slice(0, 200)};
       Array.prototype.forEach.call(el.querySelectorAll('input[data-g]'), function (i) { cfg[i.getAttribute('data-g')][i.getAttribute('data-f')] = i.value.trim(); });
       save(); buildDash(); render(true); el.querySelector('[data-k=test]').textContent = 'Saved.';
@@ -1466,7 +1739,11 @@
       '<br>' + esc(cardsText) + ' | ' + esc(sideInfo) +
       '<br>Round ' + esc(rt.round.id) + ': bets ' + rt.round.bets + ', spent ' + rt.round.spent + ' | Day loss ' + (l ? l.loss : 0) + ' / ' + cfg.settings.maxDailyLoss;
     var live = $('live'); live.className = 'card' + (rt.dryRun ? '' : ' warn');
-    live.innerHTML = rt.dryRun ? '<span class="ok">DRY-RUN: no clicks are made, bets are only reported.</span>' : '<b>LIVE ARMED: real clicks on this page.</b>';
+    live.innerHTML = !p || !p.hasPoolTotals
+      ? '<span class="ok"><b>Simulation / Dry-Run Only:</b> Customer page shows Odds only (no total stakes). Add backend <b>HBBEmitter</b> or <b>Exposure API</b> for pool totals.</span>'
+      : rt.dryRun
+        ? '<span class="ok">DRY-RUN: no clicks are made, bets are only reported (source: ' + esc(p.totalsSource) + ').</span>'
+        : '<b>LIVE ARMED: real clicks on this page.</b>';
     $('log').textContent = rt.log.join('\n') || 'Log is empty.';
     ui.root.querySelector('[data-a=dry]').textContent = rt.dryRun ? 'Turn Dry-run OFF' : 'Back to Dry-run';
     $('origin').textContent = 'Dashboard origin: ' + (dashOrigin() || 'not set') + ' | Lock THIS in dashboard: ' + location.origin + ' | msgs sent: ' + rt.msgs;
@@ -1475,7 +1752,7 @@
     if (mp) {
       var missMain = [];
       ['timer', 'balance', 'dragon', 'tiger', 'tie'].forEach(function (k) {
-        if (!cfg.sel[k]) missMain.push({group: 'sel', key: k, label: k});
+        if (!cfg.sel[k] && !(p && p.hasPoolTotals && (k === 'dragon' || k === 'tiger'))) missMain.push({group: 'sel', key: k, label: k});
       });
       ['dragonBtn', 'tigerBtn', 'tieBtn'].forEach(function (k) {
         if (!cfg.bet[k]) missMain.push({group: 'bet', key: k, label: k});
@@ -1484,10 +1761,13 @@
       SIDE_SPECS.forEach(function (sp) {
         if (!cfg.sideSel[sp.key]) missSide.push({group: 'side', key: sp.key, label: sp.label});
       });
+      var oddsBanner = p && p.oddsOnlyDetected && !p.hasPoolTotals
+        ? '<div class="card warn" style="margin-bottom:6px"><b>Customer Page (Odds Only):</b> Total stakes for Dragon/Tiger are not on this page — do not Pick odds. Use <b>HBBEmitter</b> or <b>Exposure API URL</b>; bot stays safely in Dry-Run.</div>'
+        : '';
       if (!missMain.length && !missSide.length) {
-        mp.innerHTML = '<span class="ok">All core &amp; side-bet selectors detected.</span>';
+        mp.innerHTML = oddsBanner + '<span class="ok">All core &amp; side-bet selectors detected.</span>';
       } else {
-        var mh = '<b>Missing selectors (Pick fallback)</b><div class="row" style="flex-wrap:wrap">';
+        var mh = oddsBanner + '<b>Missing selectors (Pick fallback)</b><div class="row" style="flex-wrap:wrap">';
         missMain.concat(missSide.slice(0, 12)).forEach(function (item) {
           mh += '<button class="b" style="flex:0 1 auto;min-height:34px;font-size:12px" data-mpick="' + esc(item.group + ':' + item.key) + '">Pick ' + esc(item.label) + '</button>';
         });
@@ -1546,7 +1826,8 @@
   function buildLiveAutoSetupSummary(p, sb) {
     var missingAll = [];
     ['timer', 'balance', 'dragon', 'tiger', 'tie'].forEach(function (k) {
-      if (!cfg.sel[k]) missingAll.push(k);
+      var coveredByApi = p && p.hasPoolTotals && (k === 'dragon' || k === 'tiger');
+      if (!cfg.sel[k] && !coveredByApi) missingAll.push(k);
     });
     ['dragonBtn', 'tigerBtn', 'tieBtn'].forEach(function (k) {
       if (!cfg.bet[k]) missingAll.push(k);
@@ -1558,6 +1839,7 @@
     });
     var foundItems = []
       .concat(Object.keys(cfg.sel).filter(function (k) { return Boolean(cfg.sel[k]); }))
+      .concat(p && p.hasPoolTotals && !cfg.sel.dragon ? ['dragon', 'tiger'] : [])
       .concat(Object.keys(cfg.bet).filter(function (k) { return Boolean(cfg.bet[k]); }))
       .concat(cfg.chips ? ['chips'] : [])
       .concat(SIDE_SPECS.filter(function (sp) { return Boolean(sb.availability[sp.key] && sb.availability[sp.key].available); }).map(function (sp) { return sp.key; }));
@@ -1570,11 +1852,14 @@
       sideDetectedCount: sb.availableCount,
       sideTotalCount: sb.totalCount,
       sideMissing: sideMissingKeys,
+      totalsSource: p.totalsSource || 'none',
+      oddsOnlyDetected: Boolean(p.oddsOnlyDetected),
+      detectedOdds: p.detectedOdds || undefined,
       mainFound: {
-        timer: Boolean(cfg.sel.timer),
+        timer: Boolean(cfg.sel.timer || p.timer != null),
         balance: Boolean(cfg.sel.balance),
-        dragon: Boolean(cfg.sel.dragon),
-        tiger: Boolean(cfg.sel.tiger),
+        dragon: Boolean(cfg.sel.dragon || (p.hasPoolTotals && p.dragon != null)),
+        tiger: Boolean(cfg.sel.tiger || (p.hasPoolTotals && p.tiger != null)),
         tie: Boolean(cfg.sel.tie),
         dragonBtn: Boolean(cfg.bet.dragonBtn),
         tigerBtn: Boolean(cfg.bet.tigerBtn),
@@ -1604,12 +1889,15 @@
     for (i = 0; i < r.found.length; i++) lines.push('OK  ' + r.found[i].key + ' -> "' + r.found[i].preview + '" (' + r.found[i].why + ')');
     var missingAll = [];
     ['timer', 'balance', 'dragon', 'tiger', 'tie'].forEach(function (k) {
-      if (!cfg.sel[k]) missingAll.push(k);
+      if (!cfg.sel[k] && !(p.hasPoolTotals && (k === 'dragon' || k === 'tiger'))) missingAll.push(k);
     });
     ['dragonBtn', 'tigerBtn', 'tieBtn'].forEach(function (k) {
       if (!cfg.bet[k]) missingAll.push(k);
     });
-    missingAll.forEach(function (k) { lines.push('MISSING ' + k + ' -> use Pick'); });
+    if (p.oddsOnlyDetected && !p.hasPoolTotals) {
+      lines.push('NOTE: Customer page shows ODDS only (no Dragon/Tiger total stakes to Pick). Use HBBEmitter or Exposure API URL; Dry-Run stays ON.');
+    }
+    missingAll.forEach(function (k) { lines.push('MISSING ' + k + ((p.oddsOnlyDetected && (k === 'dragon' || k === 'tiger')) ? ' -> needs HBBEmitter / Exposure API (not Pickable on customer page)' : ' -> use Pick')); });
     lines.push('Side bets detected: ' + sb.availableCount + '/' + sb.totalCount);
     lines.push(p.ok ? 'READ OK: timer ' + p.timer + 's, balance ' + p.balance + ', D ' + p.dragon + ', T ' + p.tiger + ', Tie ' + p.tie : 'Read not complete yet: ' + p.err.join(','));
     if (r.found.some(function (f) { return f.group === 'bet'; })) lines.push('NOTE: bet buttons were found but never test-clicked. Stay in Dry-Run and test LIVE with the smallest bet first.');
@@ -1620,6 +1908,7 @@
       if (!sb.availability[sp.key] || !sb.availability[sp.key].available) sideMissingKeys.push(sp.key);
     });
     var foundItems = r.found.map(function (f) { return f.key; })
+      .concat(p.hasPoolTotals && !cfg.sel.dragon ? ['dragon', 'tiger'] : [])
       .concat((r.sideFound || []).map(function (f) { return f.key; }))
       .concat((r.sideExtendedFound || []).map(function (f) { return f.key; }));
     lastAutoSetupReport = {
@@ -1633,11 +1922,14 @@
       sideDetectedCount: sb.availableCount,
       sideTotalCount: sb.totalCount,
       sideMissing: sideMissingKeys,
+      totalsSource: p.totalsSource || 'none',
+      oddsOnlyDetected: Boolean(p.oddsOnlyDetected),
+      detectedOdds: p.detectedOdds || undefined,
       mainFound: {
-        timer: Boolean(cfg.sel.timer),
+        timer: Boolean(cfg.sel.timer || p.timer != null),
         balance: Boolean(cfg.sel.balance),
-        dragon: Boolean(cfg.sel.dragon),
-        tiger: Boolean(cfg.sel.tiger),
+        dragon: Boolean(cfg.sel.dragon || (p.hasPoolTotals && p.dragon != null)),
+        tiger: Boolean(cfg.sel.tiger || (p.hasPoolTotals && p.tiger != null)),
         tie: Boolean(cfg.sel.tie),
         dragonBtn: Boolean(cfg.bet.dragonBtn),
         tigerBtn: Boolean(cfg.bet.tigerBtn),
@@ -1711,5 +2003,13 @@
       observer.observe(document.body, {childList: true, subtree: true, characterData: true, attributes: true});
     } catch (e) {}
   }
-  setInterval(function () { tick().catch(function (e) { rt.running = false; log('Error: ' + (e && e.message)); }); }, 1000);
+  setInterval(function () {
+    if (isValidExposureUrl(cfg.exposureApiUrl)) {
+      fetch(cfg.exposureApiUrl.trim(), {method: 'GET', cache: 'no-store'})
+        .then(function (r) { return r && r.ok ? r.json() : null; })
+        .then(function (j) { if (j) recordNetworkPayload(j); })
+        .catch(function () {});
+    }
+    tick().catch(function (e) { rt.running = false; log('Error: ' + (e && e.message)); });
+  }, 1000);
 })();

@@ -163,7 +163,12 @@ export class DashboardView {
 
     const m = (k: string) => this.root.querySelector<HTMLElement>(`[data-mount="${k}"]`)!;
     this.header = createHeader(m('header'), {
-      onModeChange: (mode) => this.engine.setMode(mode),
+      onModeChange: (mode) => {
+        this.engine.setMode(mode);
+        if (mode === 'LIVE' && !this.engine.getSnapshot().live.connected) {
+          this.selectTab('live');
+        }
+      },
       onOpenAIAssistant: () => this.openAIAssistant(),
       onEnterSimulator: () => {
         this.setVisible(false);
@@ -291,7 +296,12 @@ export class DashboardView {
       }
     });
     this.resizeObserver.observe(this.tabPanels.get('history')!);
-    this.selectTab('history');
+    const reqTab =
+      typeof window !== 'undefined'
+        ? (new URLSearchParams(window.location.search).get('tab') as TabId | null)
+        : null;
+    const initialTab: TabId = reqTab && tabs.includes(reqTab) ? reqTab : 'history';
+    this.selectTab(initialTab);
   }
 
   private updateAIStatus(state: AgentConnectionState, label: string): void {

@@ -2,10 +2,11 @@ import {
   normalizeOrigin,
   type DragonTigerEngine,
 } from '../engine/DragonTigerEngine.ts';
-import type {SimulationSnapshot} from '../types.ts';
+import type {SimulationSnapshot, TotalsSourceMode} from '../types.ts';
 import {
   buildBookmarkletCode,
   buildInstallEndpoint,
+  DEFAULT_SITE_ORIGIN,
   detectBrowserKind,
   getBrowserGuidance,
   getSiteValidationError,
@@ -13,6 +14,7 @@ import {
   isRunningInIframe,
 } from './AutoSetupCard.ts';
 import {openConfirmDialog} from './Dialog.ts';
+import {EMITTER_SCRIPT, INTEGRATION_SNIPPET} from './embedKitText.ts';
 import {escapeHtml, fmtMoney} from './formatters.ts';
 import {
   buildPersonalizedScript,
@@ -68,6 +70,8 @@ export interface LiveWizardEvaluation {
   dryRunRounds: number;
   autoSetupItems: AutoSetupItemView[];
   missingRequiredLabels: string[];
+  totalsSource: TotalsSourceMode;
+  oddsOnlyDetected: boolean;
 }
 
 export {buildWizardApiUrl, normalizeWizardApiBase};
@@ -262,11 +266,28 @@ export function evaluateLiveWizardState(input: {
   const amountOrChipsOk = Boolean(mf?.amountInput || mf?.chips);
   const sideTotalDetected = rep?.sideDetectedCount ?? snap.sideBetSummary.availableMarketCount;
   const sideTotalCount = rep?.sideTotalCount ?? snap.sideBetSummary.totalMarketCount ?? 35;
+  const totalsSource: TotalsSourceMode =
+    (snap.live.totalsSource === 'emitter' || snap.live.totalsSource === 'exposure_api'
+      ? snap.live.totalsSource
+      : undefined) ??
+    rep?.totalsSource ??
+    snap.live.totalsSource ??
+    (mf?.dragon && mf?.tiger ? 'dom' : 'none');
+  const oddsOnlyDetected =
+    totalsSource === 'emitter' || totalsSource === 'exposure_api'
+      ? false
+      : Boolean(snap.live.oddsOnlyDetected ?? rep?.oddsOnlyDetected);
+  const dragonFound = Boolean(
+    mf?.dragon || totalsSource === 'emitter' || totalsSource === 'exposure_api'
+  );
+  const tigerFound = Boolean(
+    mf?.tiger || totalsSource === 'emitter' || totalsSource === 'exposure_api'
+  );
   const autoSetupItems: AutoSetupItemView[] = [
     {key: 'timer', label: 'timer', required: true, found: Boolean(mf?.timer)},
     {key: 'balance', label: 'balance', required: true, found: Boolean(mf?.balance)},
-    {key: 'dragon', label: 'dragon', required: true, found: Boolean(mf?.dragon)},
-    {key: 'tiger', label: 'tiger', required: true, found: Boolean(mf?.tiger)},
+    {key: 'dragon', label: 'dragon', required: true, found: dragonFound},
+    {key: 'tiger', label: 'tiger', required: true, found: tigerFound},
     {key: 'tie', label: 'tie', required: false, found: Boolean(mf?.tie)},
     {key: 'dragonBtn', label: 'dragonBtn', required: true, found: Boolean(mf?.dragonBtn)},
     {key: 'tigerBtn', label: 'tigerBtn', required: true, found: Boolean(mf?.tigerBtn)},
@@ -283,9 +304,18 @@ export function evaluateLiveWizardState(input: {
   let step4Summary = 'साइट से Auto Setup रिपोर्ट का इंतज़ार है।';
   let step4Next = 'टेबल खुलने पर HBB पैनल में "Auto Setup" अपने-आप चलेगा।';
   if (rep) {
-    if (missingRequiredLabels.length === 0) {
+    if (oddsOnlyDetected && totalsSource === 'none') {
+      step4Status = 'warn';
+      step4Summary =
+        'ग्राहक पेज पर केवल Odds दिख रहे हैं — Dragon/Tiger के कुल दांव (Total Stakes) यहाँ मौजूद नहीं हैं।';
+      step4Next =
+        'कुल दांव केवल साइट बैकएंड (HBBEmitter) या प्रोवाइडर Exposure API से मिलेंगे। तब तक बॉट Simulation / Dry-Run में चलेगा।';
+    } else if (missingRequiredLabels.length === 0) {
       step4Status = 'done';
-      step4Summary = `सभी ज़रूरी तत्व मिल गए (Side bets: ${sideTotalDetected}/${sideTotalCount})।`;
+      step4Summary =
+        totalsSource === 'emitter' || totalsSource === 'exposure_api'
+          ? `कुल दांव ${totalsSource === 'emitter' ? 'HBBEmitter' : 'Exposure API'} से सक्रिय हैं (Side bets: ${sideTotalDetected}/${sideTotalCount})।`
+          : `सभी ज़रूरी तत्व मिल गए (Side bets: ${sideTotalDetected}/${sideTotalCount})।`;
       step4Next = 'बढ़िया! अब Dry-Run के 10 राउंड पूरे होने दें।';
     } else {
       step4Status = 'warn';
@@ -322,7 +352,12 @@ export function evaluateLiveWizardState(input: {
   };
 
   // Step 6: 5-Point Pre-flight check
+  const hasRealTotals =
+    totalsSource === 'emitter' ||
+    totalsSource === 'exposure_api' ||
+    (Boolean(mf?.dragon && mf?.tiger) && !oddsOnlyDetected);
   const coreFresh =
+    hasRealTotals &&
     snap.liveWizard?.lastCoreChangeAt !== null &&
     nowMs - snap.liveWizard.lastCoreChangeAt <= 20_000 &&
     !(rep?.readError?.length ?? 0);
@@ -341,8 +376,12 @@ export function evaluateLiveWizardState(input: {
       label: '1. timer, balance, dragon, tiger पिछले 20s में बदले हैं',
       passed: coreFresh,
       reason: coreFresh
-        ? 'ताज़ा बदलाव मिल रहा है।'
-        : 'पिछले 20 सेकंड में timer/balance/dragon/tiger में बदलाव नहीं दिखा या selector error है।',
+        ? totalsSource === 'emitter' || totalsSource === 'exposure_api'
+          ? `ताज़ा कुल दांव ${totalsSource === 'emitter' ? 'HBBEmitter' : 'Exposure API'} से मिल रहे हैं।`
+          : 'ताज़ा बदलाव मिल रहा है।'
+        : !hasRealTotals && oddsOnlyDetected
+          ? 'पेज पर केवल Odds दिख रहे हैं — HBBEmitter या Exposure API से कुल दांव मिलने तक Simulation / Dry-Run लागू रहेगा।'
+          : 'पिछले 20 सेकंड में timer/balance/dragon/tiger में बदलाव नहीं दिखा या selector error है।',
     },
     {
       id: 'bet_controls',
@@ -430,6 +469,8 @@ export function evaluateLiveWizardState(input: {
     dryRunRounds,
     autoSetupItems,
     missingRequiredLabels,
+    totalsSource,
+    oddsOnlyDetected,
   };
 }
 
@@ -643,7 +684,7 @@ export function createLiveSetupWizard(
             <p class="wiz-summary" data-wiz="stepSummary1"></p>
             <p class="wiz-next-action" data-wiz="stepNext1"></p>
             <div class="wiz-input-row">
-              <input type="url" class="text-input" placeholder="https://your-betting-site.com" autocomplete="off" data-wiz="siteInput" aria-label="आपकी गेम साइट का पता" />
+              <input type="url" class="text-input" placeholder="${DEFAULT_SITE_ORIGIN}" autocomplete="off" data-wiz="siteInput" aria-label="आपकी गेम साइट का पता" />
               <button type="button" class="btn btn-accent wiz-touch-btn" data-wiz="saveSiteBtn">सेव करें और लॉक करें</button>
             </div>
             <div class="state-box hidden" data-wiz="siteMsg" role="status"></div>
@@ -726,7 +767,23 @@ export function createLiveSetupWizard(
           <div class="wiz-step-body">
             <p class="wiz-summary" data-wiz="stepSummary4"></p>
             <p class="wiz-next-action" data-wiz="stepNext4"></p>
+            <div class="setup-warn-box hidden" data-wiz="oddsNoticeBox" role="status">
+              <strong>Odds-Only कस्टमर पेज (Simulation / Dry-Run सुरक्षित):</strong>
+              पेज पर केवल भाव/Odds दिख रहे हैं — Dragon/Tiger के कुल दांव (Total Stakes) यहाँ मौजूद नहीं हैं, इसलिए Pick करने के लिए कोई नंबर नहीं है। साइट का कोड या Exposure API मिलने पर नीचे दिए <strong>HBBEmitter</strong> से कुल दांव भेजें।
+            </div>
             <div class="wiz-checklist-grid" data-wiz="autoSetupChecklist"></div>
+            <details class="setup-box" data-wiz="emitterBridgeBox">
+              <summary class="setup-inline-bar">
+                <strong>Backend HBBEmitter / Exposure API (जब कुल दांव कोड या API से मिलें)</strong>
+                <span class="badge badge-conn-idle" data-wiz="totalsSourceBadge">Source: Wait</span>
+              </summary>
+              <p class="panel-sub">जब साइट के बैकएंड सोर्स कोड या गेम प्रोवाइडर के Exposure API से Dragon/Tiger के कुल दांव मिलें, तो <code>HBBEmitter</code> से सीधे डैशबोर्ड को भेजें:</p>
+              <div class="control-cluster">
+                <button type="button" class="btn btn-accent btn-xs" data-wiz="copyWizEmitterBtn">Copy HBBEmitter.js</button>
+                <button type="button" class="btn btn-outline btn-xs" data-wiz="copyWizSnippetBtn">Copy Integration Snippet</button>
+              </div>
+              <div class="state-box hidden" data-wiz="emitterCopyMsg" role="status"></div>
+            </details>
           </div>
         </details>
 
@@ -806,7 +863,12 @@ export function createLiveSetupWizard(
   const checkConnBtn = q<HTMLButtonElement>('checkConnBtn');
   const connDiagBox = q('connDiagBox');
   const connDiagMsg = q('connDiagMsg');
+  const oddsNoticeBox = q('oddsNoticeBox');
   const autoSetupChecklist = q('autoSetupChecklist');
+  const totalsSourceBadge = q('totalsSourceBadge');
+  const copyWizEmitterBtn = q<HTMLButtonElement>('copyWizEmitterBtn');
+  const copyWizSnippetBtn = q<HTMLButtonElement>('copyWizSnippetBtn');
+  const emitterCopyMsg = q('emitterCopyMsg');
   const dryRunProgress = q<HTMLProgressElement>('dryRunProgress');
   const refreshHealthBtn = q<HTMLButtonElement>('refreshHealthBtn');
   const preflightList = q('preflightList');
@@ -846,19 +908,19 @@ export function createLiveSetupWizard(
   };
 
   const fetchScriptSource = async (validOrigin: string): Promise<string> => {
-    const endpoint = buildInstallEndpoint(
-      typeof window !== 'undefined' ? window.location.origin : '',
-      validOrigin,
-      false
-    );
-    try {
-      const res = await fetch(endpoint);
-      if (res.ok) {
-        const text = await res.text();
-        if (text.includes('__HBB_PRESET__')) return text;
+    const originBase = typeof window !== 'undefined' ? window.location.origin : '';
+    const primaryEndpoint = buildInstallEndpoint(originBase, validOrigin, false, opts.apiBase);
+    const legacyEndpoint = `${originBase}/install/hbb.user.js?site=${encodeURIComponent(validOrigin)}`;
+    for (const endpoint of [primaryEndpoint, legacyEndpoint]) {
+      try {
+        const res = await fetch(endpoint);
+        if (res.ok) {
+          const text = await res.text();
+          if (text.includes('__HBB_PRESET__')) return text;
+        }
+      } catch {
+        // Fallback below
       }
-    } catch {
-      // Fallback below
     }
     const baseRes = await fetch('/hbb-mobile.user.js');
     if (!baseRes.ok) throw new Error(`HTTP ${baseRes.status}`);
@@ -954,6 +1016,26 @@ export function createLiveSetupWizard(
         `;
       })
       .join('');
+
+    oddsNoticeBox.classList.toggle(
+      'hidden',
+      !(evalRes.oddsOnlyDetected && evalRes.totalsSource === 'none')
+    );
+
+    const srcLabels: Record<TotalsSourceMode, string> = {
+      dom: 'Source: Table DOM',
+      exposure_api: 'Source: Exposure API',
+      emitter: 'Source: HBBEmitter',
+      none: evalRes.oddsOnlyDetected ? 'Odds-Only · Dry-Run' : 'Source: Waiting',
+    };
+    totalsSourceBadge.textContent = srcLabels[evalRes.totalsSource];
+    totalsSourceBadge.className = `badge ${
+      evalRes.totalsSource === 'none'
+        ? evalRes.oddsOnlyDetected
+          ? 'badge-conn-stale'
+          : 'badge-conn-idle'
+        : 'badge-conn-ok'
+    }`;
 
     autoSetupChecklist.innerHTML = evalRes.autoSetupItems
       .map((item) => {
@@ -1155,7 +1237,8 @@ export function createLiveSetupWizard(
     const url = buildInstallEndpoint(
       typeof window !== 'undefined' ? window.location.origin : '',
       valid,
-      false
+      false,
+      opts.apiBase
     );
     const a = document.createElement('a');
     a.href = url;
@@ -1229,6 +1312,26 @@ export function createLiveSetupWizard(
       showBox(
         step2Msg,
         ok ? 'Bookmarklet कॉपी हो गया। नए बुकमार्क के URL में पेस्ट करें।' : 'नीचे बॉक्स से मैन्युअल कॉपी करें।',
+        !ok
+      )
+    );
+  });
+
+  copyWizEmitterBtn.addEventListener('click', () => {
+    void copyTextSafe(EMITTER_SCRIPT).then((ok) =>
+      showBox(
+        emitterCopyMsg,
+        ok ? 'HBBEmitter.js कॉपी हो गया।' : 'क्लिपबोर्ड ब्लॉक है; Live → Embed Kit से कॉपी करें।',
+        !ok
+      )
+    );
+  });
+
+  copyWizSnippetBtn.addEventListener('click', () => {
+    void copyTextSafe(INTEGRATION_SNIPPET).then((ok) =>
+      showBox(
+        emitterCopyMsg,
+        ok ? 'HBBEmitter Integration Snippet कॉपी हो गया।' : 'क्लिपबोर्ड ब्लॉक है; Live → Embed Kit से कॉपी करें।',
         !ok
       )
     );
@@ -1346,11 +1449,19 @@ export function createLiveSetupWizard(
     showBox(launchMsg, 'KILL BOT लागू — बॉट तुरंत रोक दिया गया और Dry-Run सुरक्षित है।', true);
   });
 
-  // Restore saved site origin (no passwords/secrets) on initial mount
-  if (persisted.siteOrigin) {
-    siteInput.value = persisted.siteOrigin;
-    syncStep2Links(persisted.siteOrigin);
-    lockSiteOrigin(persisted.siteOrigin);
+  // Restore saved site origin or pre-lock default https://up365.pro (no passwords/secrets)
+  const engineSnap = engine.getSnapshot();
+  const existingEngineOrigin = engineSnap.live.originValid ? engineSnap.live.origin : '';
+  const initialOrigin = persisted.siteOrigin || existingEngineOrigin || DEFAULT_SITE_ORIGIN;
+  if (initialOrigin) {
+    if (!persisted.siteOrigin && !existingEngineOrigin) {
+      persisted = saveWizardState({siteOrigin: initialOrigin});
+    }
+    siteInput.value = initialOrigin;
+    syncStep2Links(initialOrigin);
+    if (initialOrigin !== existingEngineOrigin) {
+      lockSiteOrigin(initialOrigin);
+    }
   } else {
     syncStep2Links('');
   }

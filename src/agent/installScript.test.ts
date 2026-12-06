@@ -130,6 +130,32 @@ test('GET /install/hbb.user.js serves personalized script with x-forwarded heade
       `${baseUrl}/install/hbb.user.js?site=${encodeURIComponent('https://admin:secretpass@game.example.com')}`
     );
     assert.equal(credRes.status, 400);
+
+    // Also verify /api/install/hbb.user.js (for AI Studio preview proxy)
+    const apiOkRes = await fetch(
+      `${baseUrl}/api/install/hbb.user.js?site=${encodeURIComponent('https://up365.pro')}`,
+      {
+        headers: {
+          'x-forwarded-proto': 'https',
+          'x-forwarded-host': 'preview.dash.example.com',
+        },
+      }
+    );
+    assert.equal(apiOkRes.status, 200);
+    assert.match(apiOkRes.headers.get('content-type') || '', /text\/javascript/);
+    assert.equal(apiOkRes.headers.get('cache-control'), 'no-store');
+    assert.equal(apiOkRes.headers.get('cross-origin-resource-policy'), 'cross-origin');
+    const apiBody = await apiOkRes.text();
+    assert.match(apiBody, /^\/\/ @match\s+https:\/\/up365\.pro\/\*$/m);
+    assert.match(
+      apiBody,
+      /var PRESET = \{"dashboardUrl":"https:\/\/preview\.dash\.example\.com\/","autoSetup":true\};/
+    );
+
+    const apiWildcardRes = await fetch(
+      `${baseUrl}/api/install/hbb.user.js?site=${encodeURIComponent('https://*.up365.pro')}`
+    );
+    assert.equal(apiWildcardRes.status, 400);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
