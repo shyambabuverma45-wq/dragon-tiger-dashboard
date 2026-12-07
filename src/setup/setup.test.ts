@@ -1289,4 +1289,41 @@ test('writable SQLite ignores non-64-hex SETUP_ENCRYPTION_KEY, uses auto-persist
   });
 });
 
+test('first Master Admin on a public server needs SETUP_ADMIN_CODE', async () => {
+  const prevCode = process.env.SETUP_ADMIN_CODE;
+  const prevNodeEnv = process.env.NODE_ENV;
+  const srv = await startSetupAppServer();
+  const attempt = async (setupCode?: string, headers: Record<string, string> = {}) => {
+    const res = await fetch(`${srv.baseUrl}/api/setup/auth/bootstrap-admin`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', Origin: srv.baseUrl, ...headers},
+      body: JSON.stringify({username: 'master_code', password: 'StrongHouse!Password99', setupCode}),
+    });
+    return {status: res.status, code: ((await res.json()) as {code?: string}).code};
+  };
+  const blocked = {status: 403, code: 'SETUP_CODE_REQUIRED'};
+  try {
+    // No code on the server: a public site stays closed instead of open to everyone.
+    delete process.env.SETUP_ADMIN_CODE;
+    delete process.env.NODE_ENV;
+    const https = {Origin: srv.baseUrl.replace('http:', 'https:'), 'X-Forwarded-Proto': 'https'};
+    assert.deepEqual(await attempt(undefined, https), blocked);
+    process.env.NODE_ENV = 'production';
+    assert.deepEqual(await attempt(), blocked);
+    assert.deepEqual(await attempt(''), blocked);
 
+    // A code short enough to guess counts as not set.
+    process.env.SETUP_ADMIN_CODE = '1234';
+    assert.deepEqual(await attempt('1234'), blocked);
+
+    process.env.SETUP_ADMIN_CODE = 'a-long-setup-code';
+    assert.deepEqual(await attempt('a-long-setup-cod3'), blocked);
+    assert.deepEqual(await attempt(), blocked);
+    assert.equal((await attempt('a-long-setup-code')).status, 201);
+  } finally {
+    if (prevCode === undefined) delete process.env.SETUP_ADMIN_CODE;
+    else process.env.SETUP_ADMIN_CODE = prevCode;
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+  }
+});

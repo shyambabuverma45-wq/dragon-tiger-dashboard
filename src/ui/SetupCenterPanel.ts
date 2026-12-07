@@ -219,6 +219,10 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
               <span>Password</span>
               <input class="text-input" type="password" name="password" required minlength="10" autocomplete="new-password" placeholder="Min 10 chars, Aa1!" />
             </label>
+            <label class="setup-field">
+              <span>Setup Code (server ka SETUP_ADMIN_CODE)</span>
+              <input class="text-input" type="password" name="setupCode" autocomplete="one-time-code" placeholder="Live site par zaroori" />
+            </label>
             <label class="setup-field setup-field-optional">
               <span>Website Link (optional — Auto-Start Bot)</span>
               <input class="text-input" type="url" name="siteUrl" value="${esc(s.connection.siteUrl || DEFAULT_SITE_ORIGIN)}" placeholder="${DEFAULT_SITE_ORIGIN}" />
@@ -1251,6 +1255,7 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
         form.querySelector<HTMLInputElement>('input[name="liveAutoBet"]')?.checked ?? false;
       void runAction(async () => {
         const next = await client.createMasterAdmin(val('username'), val('password'), {
+          setupCode: val('setupCode'),
           siteUrl: siteUrl || undefined,
           liveAutoBet,
         });

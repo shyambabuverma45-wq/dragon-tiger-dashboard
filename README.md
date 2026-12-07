@@ -81,6 +81,7 @@ Copy `.env.example` to `.env` for local configuration (never commit `.env` or lo
 | `NODE_ENV` | `development` | Set to `production` to serve `dist/` and enforce strict startup security checks |
 | `PORT` | `3000` | HTTP server port (`8080` inside Docker / Cloud Run) |
 | `GEMINI_API_KEY` | *(empty)* | Server-side Gemini API key (`@google/genai`). App still runs Simulation without it |
+| `SETUP_ADMIN_CODE` | *(empty)* | **Required on a live server** (production or HTTPS), min 12 characters. Must be entered to create the first Master Admin |
 | `ANTHROPIC_API_KEY` | *(empty)* | Optional server-side Claude API key. If set, Claude is the default provider on a fresh server |
 | `OPENAI_API_KEY` | *(empty)* | Optional server-side OpenAI-compatible adapter key |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Optional base URL for OpenAI-compatible endpoints |

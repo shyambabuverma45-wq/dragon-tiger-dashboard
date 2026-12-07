@@ -37,6 +37,7 @@ import {buildProjectZipBuffer} from './zipExporter.ts';
 
 // No test may reach the real Claude API.
 delete process.env.ANTHROPIC_API_KEY;
+process.env.SETUP_ADMIN_CODE = 'test-setup-code';
 
 const tempDirs: string[] = [];
 const dbsToClose: Array<{close(): void}> = [];
@@ -65,7 +66,7 @@ async function setupAuth(
   const res = await fetch(`${base}${path}`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json', 'X-Requested-With': 'dt-setup-spa'},
-    body: JSON.stringify({username, password}),
+    body: JSON.stringify({username, password, setupCode: process.env.SETUP_ADMIN_CODE}),
   });
   assert.ok(res.status === 200 || res.status === 201, `${path} -> ${res.status}`);
   const cookie = (res.headers.get('set-cookie') || '').split(';')[0];

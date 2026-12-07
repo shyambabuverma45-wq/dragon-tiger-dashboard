@@ -69,6 +69,18 @@ function timingSafeEquals(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+/** Until an admin exists, anyone with the link could claim a public server; this code stops that. */
+function checkSetupCode(req: Request): string | null {
+  const expected = process.env.SETUP_ADMIN_CODE?.trim() ?? '';
+  const isPublic = process.env.NODE_ENV === 'production' || isRequestHttps(req);
+  if (!expected && !isPublic) return null;
+  if (expected.length < 12) {
+    return 'Server par SETUP_ADMIN_CODE (kam se kam 12 akshar) set karein, phir Master Admin banayein.';
+  }
+  const given = typeof req.body?.setupCode === 'string' ? req.body.setupCode.trim() : '';
+  return timingSafeEquals(given, expected) ? null : 'Setup Code galat hai.';
+}
+
 export function createSetupRouter(opts: {
   db: SetupDatabase;
   controller: SetupBotController;
@@ -202,6 +214,12 @@ export function createSetupRouter(opts: {
     const siteUrl = typeof req.body?.siteUrl === 'string' ? req.body.siteUrl.trim() : '';
     const liveAutoBet = req.body?.liveAutoBet === true;
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
+
+    const codeError = db.needsMasterAdmin() ? checkSetupCode(req) : null;
+    if (codeError) {
+      res.status(403).json({error: codeError, code: 'SETUP_CODE_REQUIRED'});
+      return;
+    }
 
     const created = db.createMasterAdmin(username, password, ip);
     if (!created.ok) {

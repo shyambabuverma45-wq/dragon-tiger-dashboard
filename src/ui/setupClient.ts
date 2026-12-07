@@ -121,13 +121,14 @@ export class SetupClient {
   createMasterAdmin(
     username: string,
     password: string,
-    opts?: {siteUrl?: string; liveAutoBet?: boolean}
+    opts?: {setupCode?: string; siteUrl?: string; liveAutoBet?: boolean}
   ): Promise<SetupBootstrapState> {
     return this.request<SetupBootstrapState>('/auth/bootstrap-admin', {
       method: 'POST',
       body: {
         username,
         password,
+        setupCode: opts?.setupCode || undefined,
         siteUrl: opts?.siteUrl || undefined,
         liveAutoBet: opts?.liveAutoBet,
       },
