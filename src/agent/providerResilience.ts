@@ -22,6 +22,10 @@ export function extractCleanProviderMessage(err: unknown): {
   let codeNum: number | undefined;
   let statusLabel: string | undefined;
 
+  // Already cleaned by the Claude adapter; must not be relabelled as a Gemini error below.
+  const claudeError = trimmed.match(/^Claude API error \((\d{3})\)/);
+  if (claudeError) return {message: trimmed, statusCode: Number(claudeError[1])};
+
   for (let depth = 0; depth < 3; depth++) {
     const jsonStart = trimmed.indexOf('{');
     if (jsonStart < 0) break;
@@ -193,7 +197,7 @@ export class ProviderCircuitBreakerMonitor {
 
   reset(): void {
     this.records.clear();
-    for (const provider of ['gemini', 'openai-compatible'] as const) {
+    for (const provider of ['gemini', 'openai-compatible', 'claude'] as const) {
       this.records.set(provider, {
         provider,
         circuitState: 'closed',
@@ -384,7 +388,7 @@ export class ProviderCircuitBreakerMonitor {
   }
 
   getAllSnapshots(): ProviderHealthSnapshot[] {
-    return (['gemini', 'openai-compatible'] as const).map((p) => this.getSnapshot(p));
+    return (['gemini', 'openai-compatible', 'claude'] as const).map((p) => this.getSnapshot(p));
   }
 }
 

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type {ProjectMemoryStore} from './projectMemory.ts';
+import {modelForProvider, type ProjectMemoryStore} from './projectMemory.ts';
 import {classifyProviderError} from './providerResilience.ts';
 import {
   ResilientProviderRouter,
@@ -168,15 +168,11 @@ export class AgentOrchestrator {
     }
 
     const aiConfig = snapBefore.aiConfig;
-    let configuredModel =
-      aiConfig.provider === 'openai-compatible'
-        ? aiConfig.customOpenAIModel || aiConfig.model
-        : aiConfig.model || 'gemini-3.1-flash-lite';
-    if (aiConfig.provider === 'gemini' && !configuredModel.startsWith('gemini-')) {
-      configuredModel = 'gemini-3.1-flash-lite';
-    } else if (aiConfig.provider === 'openai-compatible' && configuredModel.startsWith('gemini-')) {
-      configuredModel = 'gpt-4o-mini';
-    }
+    const customModel = aiConfig.customOpenAIModel;
+    const configuredModel =
+      aiConfig.provider === 'openai-compatible' && customModel && !customModel.startsWith('gemini-')
+        ? customModel
+        : modelForProvider(aiConfig.provider, aiConfig.model);
 
     const existingTask = opts.taskToResumeId ? this.memory.getTask(opts.taskToResumeId) : null;
     if (opts.taskToResumeId && !existingTask) {
@@ -294,6 +290,9 @@ export class AgentOrchestrator {
         ? 1
         : Math.min(16, Math.max(1, aiConfig.maxStepsPerTask || 8));
 
+      // Fixed for the whole task: Claude rejects replayed thinking if the system prompt changed.
+      const systemInstruction = buildAgentSystemInstruction(this.memory.getSnapshot());
+
       for (let stepIdx = 0; stepIdx < maxSteps; stepIdx++) {
         if (this.tasks.isCancelled(task.id) || abortController.signal.aborted) {
           const cancelledMsg: ChatMessageRecord = {
@@ -344,7 +343,7 @@ export class AgentOrchestrator {
             primaryModel: configuredModel,
             fallbackOpenAIModel: aiConfig.customOpenAIModel || undefined,
             request: {
-              systemInstruction: buildAgentSystemInstruction(this.memory.getSnapshot()),
+              systemInstruction,
               turns,
               tools: retrySummaryOnly ? [] : this.tools.getDefinitions(),
               thinkingDepth: aiConfig.thinkingDepth,
@@ -456,6 +455,7 @@ export class AgentOrchestrator {
           role: 'model',
           text: turnResponse.text,
           rawModelContent: turnResponse.rawModelContent,
+          provider: activeProvider,
         });
 
         // Never execute tools during retrySummaryOnly mode

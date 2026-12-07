@@ -101,8 +101,9 @@ function buildDefaultMemory(workspaceRoot: string): ProjectMemoryState {
       lastOutput: 'Not run yet in this session.',
     },
     aiConfig: {
-      provider: 'gemini',
-      model: 'gemini-4-hydrogen',
+      ...(process.env.ANTHROPIC_API_KEY?.trim()
+        ? {provider: 'claude' as const, model: 'claude-opus-5-5'}
+        : {provider: 'gemini' as const, model: 'gemini-4-hydrogen'}),
       thinkingDepth: 'medium',
       maxStepsPerTask: 8,
       autoRunSafeTools: true,
@@ -131,6 +132,13 @@ function buildDefaultMemory(workspaceRoot: string): ProjectMemoryState {
     activityLog: [],
     errorReports: [],
   };
+}
+
+/** Keeps a model saved for one provider from being sent to another. */
+export function modelForProvider(provider: CloudAIProviderId, model: string): string {
+  if (provider === 'gemini') return model.startsWith('gemini-') ? model : 'gemini-3.1-flash-lite';
+  if (provider === 'claude') return model.startsWith('claude-') ? model : 'claude-opus-5-5';
+  return /^(gemini|claude)-/.test(model) ? 'gpt-4o-mini' : model;
 }
 
 export class ProjectMemoryStore {
@@ -197,17 +205,17 @@ export class ProjectMemoryStore {
 
   updateAIConfig(partial: Partial<AIConfig>): AIConfig {
     const next: AIConfig = {...this.state.aiConfig};
-    if (partial.provider === 'gemini' || partial.provider === 'openai-compatible') {
+    if (
+      partial.provider === 'gemini' ||
+      partial.provider === 'openai-compatible' ||
+      partial.provider === 'claude'
+    ) {
       next.provider = partial.provider;
     }
     if (typeof partial.model === 'string' && partial.model.trim()) {
       next.model = partial.model.trim().slice(0, 80);
     }
-    if (next.provider === 'gemini' && !next.model.startsWith('gemini-')) {
-      next.model = 'gemini-3.1-flash-lite';
-    } else if (next.provider === 'openai-compatible' && next.model.startsWith('gemini-')) {
-      next.model = 'gpt-4o-mini';
-    }
+    next.model = modelForProvider(next.provider, next.model);
     if (
       partial.thinkingDepth === 'low' ||
       partial.thinkingDepth === 'medium' ||
