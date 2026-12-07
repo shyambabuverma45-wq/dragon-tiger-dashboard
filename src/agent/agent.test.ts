@@ -35,6 +35,10 @@ import {AutonomousTaskManager, computeToolExecutionKey} from './taskManager.ts';
 import {ToolExecutionEngine} from './toolEngine.ts';
 import {buildProjectZipBuffer} from './zipExporter.ts';
 
+// No test may reach the real Claude API.
+delete process.env.ANTHROPIC_API_KEY;
+process.env.SETUP_ADMIN_CODE = 'test-setup-code';
+
 const tempDirs: string[] = [];
 const dbsToClose: Array<{close(): void}> = [];
 
@@ -62,7 +66,7 @@ async function setupAuth(
   const res = await fetch(`${base}${path}`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json', 'X-Requested-With': 'dt-setup-spa'},
-    body: JSON.stringify({username, password}),
+    body: JSON.stringify({username, password, setupCode: process.env.SETUP_ADMIN_CODE}),
   });
   assert.ok(res.status === 200 || res.status === 201, `${path} -> ${res.status}`);
   const cookie = (res.headers.get('set-cookie') || '').split(';')[0];
@@ -106,6 +110,22 @@ test('securityPolicy blocks traversal, secrets, SSRF, and VP-only violations', (
     classifyToolAction('write_project_file', {filePath: 'package.json', content: '{}'}).decision,
     'approval_required'
   );
+  // The AI may not touch safety code, undo changes to it, or run arbitrary code without approval
+  for (const filePath of [
+    'src/engine/supervisor.ts', 'src/engine/DragonTigerEngine.ts', 'src/setup/runner.ts', 'src/agent/toolEngine.ts',
+    'public/hbb-mobile.user.js', 'src/ui/LiveBridgePanel.ts', 'src/ui/../engine/supervisor.ts', 'src/ui/cardReveal.test.ts',
+  ]) {
+    assert.notEqual(classifyToolAction('patch_project_file', {filePath, newText: 'x'}).decision, 'autonomous', filePath);
+  }
+  assert.equal(classifyToolAction('rollback_project_file', {changeId: 'c1'}).decision, 'approval_required');
+  const terminal = (command: string, ...args: string[]) =>
+    classifyToolAction('run_terminal_command', {command, args}).decision;
+  assert.equal(terminal('node', '-e', 'x'), 'approval_required');
+  assert.equal(terminal('npx', 'anything'), 'approval_required');
+  assert.equal(terminal('git', 'checkout', 'main'), 'approval_required');
+  assert.equal(terminal('git', 'diff', '--output=src/engine/supervisor.ts'), 'approval_required');
+  assert.equal(terminal('npm', 'test'), 'autonomous');
+  assert.equal(terminal('git', 'log', '--oneline'), 'autonomous');
   // Case / double-slash variants hit the same file on Windows and must still need approval
   for (const filePath of ['src/agent/SecurityPolicy.ts', 'src//agent/securityPolicy.ts', 'Package.json']) {
     assert.notEqual(classifyToolAction('write_project_file', {filePath, content: 'x'}).decision, 'autonomous', filePath);
@@ -187,7 +207,7 @@ test('toolEngine writes with pre-edit backup, patches, and rolls back cleanly', 
     id: '3',
     name: 'rollback_project_file',
     args: {changeId: patchOut.changeId},
-  });
+  }, true);
   assert.equal(rbRes.ok, true);
   assert.equal(
     fs.readFileSync(path.join(root, 'src/ui/Sample.ts'), 'utf8'),
@@ -274,7 +294,7 @@ test('taskManager enforces approval pause, reject/approve resolution, and cancel
 
 test('provider statuses & Express agent API protect endpoints and serve bootstrap + ZIP', async () => {
   const statuses = getProviderStatuses();
-  assert.equal(statuses.length, 2);
+  assert.equal(statuses.length, 3);
   assert.equal(createProviderAdapter('gemini').id, 'gemini');
   assert.equal(createProviderAdapter('openai-compatible').id, 'openai-compatible');
 
@@ -405,7 +425,7 @@ test('provider statuses & Express agent API protect endpoints and serve bootstra
     };
     assert.equal(healthData.ok, true);
     assert.equal(healthData.mode, 'fully-functional');
-    assert.equal(healthData.providers.length, 2);
+    assert.equal(healthData.providers.length, 3);
 
     // POST /api/agent/chat validates empty prompt & runs policy check
     const emptyChatRes = await fetch(`${base}/api/agent/chat`, {
@@ -976,6 +996,40 @@ test('ProviderCircuitBreakerMonitor transitions closed -> open -> half_open -> c
   }
 });
 
+test('without API keys the agent reports "not configured" and never returns a canned answer', async () => {
+  const keys = ['GEMINI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY'] as const;
+  const prev = keys.map((k) => process.env[k]);
+  try {
+    for (const k of keys) delete process.env[k];
+    assert.deepEqual(getProviderStatuses().map((p) => p.configured), [false, false, false]);
+    const monitor = new ProviderCircuitBreakerMonitor();
+    for (const [provider, message] of [
+      ['gemini', /GEMINI_API_KEY is not configured/],
+      ['openai-compatible', /OPENAI_API_KEY is not configured/],
+      ['claude', /ANTHROPIC_API_KEY is not configured/],
+    ] as const) {
+      let streamed = '';
+      await assert.rejects(
+        new ResilientProviderRouter({monitor}).executeTurn({
+          primaryProvider: provider,
+          primaryModel: 'any',
+          request: {systemInstruction: 's', turns: [{role: 'user', text: 'hi'}], tools: [], thinkingDepth: 'low'},
+          onDelta: (c) => (streamed += c),
+        }),
+        message
+      );
+      assert.equal(streamed, '');
+    }
+    process.env.GEMINI_API_KEY = 'test-key';
+    assert.deepEqual(getProviderStatuses().map((p) => p.configured), [true, false, false]);
+  } finally {
+    keys.forEach((k, i) => {
+      if (prev[i] === undefined) delete process.env[k];
+      else process.env[k] = prev[i];
+    });
+  }
+});
+
 test('Background task preserves completed tools on summary 503 failure and retry-summary finishes WITHOUT re-executing tools', async () => {
   const root = createTempWorkspace();
   const prevGeminiKey = process.env.GEMINI_API_KEY;
@@ -1143,6 +1197,161 @@ test('Background task preserves completed tools on summary 503 failure and retry
   }
 });
 
+function claudeSse(blocks: Array<Record<string, unknown>>, stopReason: string): Response {
+  const events: Array<Record<string, unknown>> = [
+    {
+      type: 'message_start',
+      message: {
+        id: 'msg_1',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-opus-5-5',
+        content: [],
+        stop_reason: null,
+        stop_sequence: null,
+        usage: {input_tokens: 10, cache_read_input_tokens: 5, output_tokens: 1},
+      },
+    },
+  ];
+  blocks.forEach((block, index) => {
+    const start =
+      block.type === 'text'
+        ? {...block, text: ''}
+        : block.type === 'tool_use'
+          ? {...block, input: {}}
+          : block;
+    events.push({type: 'content_block_start', index, content_block: start});
+    if (block.type === 'text') {
+      events.push({type: 'content_block_delta', index, delta: {type: 'text_delta', text: block.text}});
+    } else if (block.type === 'tool_use') {
+      events.push({
+        type: 'content_block_delta',
+        index,
+        delta: {type: 'input_json_delta', partial_json: JSON.stringify(block.input)},
+      });
+    }
+    events.push({type: 'content_block_stop', index});
+  });
+  events.push(
+    {type: 'message_delta', delta: {stop_reason: stopReason, stop_sequence: null}, usage: {output_tokens: 7}},
+    {type: 'message_stop'}
+  );
+  return new Response(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''), {
+    status: 200,
+    headers: {'Content-Type': 'text/event-stream'},
+  });
+}
 
+test('Claude provider: streams, runs tools, and stays valid across provider fallback', async () => {
+  const prevGeminiKey = process.env.GEMINI_API_KEY;
+  const prevOpenAIKey = process.env.OPENAI_API_KEY;
+  process.env.ANTHROPIC_API_KEY = 'test-claude-key';
+  process.env.GEMINI_API_KEY = 'test-gemini-key';
+  delete process.env.OPENAI_API_KEY;
 
+  try {
+    const bodies: Array<Record<string, any>> = [];
+    let reply: () => Response = () => new Response(null, {status: 500});
+    const monitor = new ProviderCircuitBreakerMonitor({failureThreshold: 20});
+    const claude = createProviderAdapter('claude', {
+      monitor,
+      claudeFetchFn: async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return reply();
+      },
+    });
+    const tools = [
+      {
+        name: 'read_project_file',
+        description: 'Read a file',
+        parameters: {
+          type: 'object' as const,
+          properties: {path: {type: 'string' as const, description: 'Path'}},
+          required: ['path'],
+        },
+      },
+    ] as unknown as Parameters<typeof claude.streamTurn>[0]['tools'];
+    const base = {model: 'claude-opus-5-5', systemInstruction: 'sys', tools, thinkingDepth: 'low' as const};
+    const toolUse = {type: 'tool_use', id: 'toolu_1', name: 'read_project_file', input: {path: 'a.ts'}};
+    const thinking = {type: 'thinking', thinking: '', signature: 'sig'};
 
+    // Tool call; a leading assistant turn is dropped because the API needs a user turn first.
+    reply = () => claudeSse([thinking, {type: 'text', text: 'Dekhta hoon'}, toolUse], 'tool_use');
+    let streamed = '';
+    const first = await claude.streamTurn(
+      {...base, turns: [{role: 'model', text: 'Welcome'}, {role: 'user', text: 'hi'}]},
+      (d) => (streamed += d)
+    );
+    assert.equal(streamed, 'Dekhta hoon');
+    assert.deepEqual(first.toolCalls, [{id: 'toolu_1', name: 'read_project_file', args: {path: 'a.ts'}}]);
+    assert.deepEqual(first.usage, {promptTokens: 15, completionTokens: 7, totalTokens: 22});
+    assert.deepEqual(bodies[0].messages, [{role: 'user', content: 'hi'}]);
+    assert.deepEqual(bodies[0].output_config, {effort: 'low'});
+
+    // The next step replays thinking and tool_use unchanged, followed by the tool result.
+    const turns = [
+      {role: 'user' as const, text: 'hi'},
+      {role: 'model' as const, text: first.text, rawModelContent: first.rawModelContent, provider: 'claude' as const},
+      {role: 'tool_result' as const, toolResults: [{callId: 'toolu_1', name: 'read_project_file', result: {ok: false}}]},
+    ];
+    reply = () => claudeSse([{type: 'text', text: 'Done'}], 'end_turn');
+    await claude.streamTurn({...base, turns}, () => {});
+    assert.deepEqual(bodies[1].messages[1].content.map((b: {type: string}) => b.type), ['thinking', 'text', 'tool_use']);
+    assert.equal(bodies[1].messages[2].content[0].tool_use_id, 'toolu_1');
+    assert.equal(bodies[1].messages[2].content[0].is_error, true);
+
+    // Declined, truncated or superseded tool calls never run.
+    reply = () => claudeSse([toolUse], 'refusal');
+    assert.deepEqual((await claude.streamTurn({...base, turns}, () => {})).toolCalls, []);
+    reply = () => claudeSse([toolUse], 'max_tokens');
+    await assert.rejects(claude.streamTurn({...base, turns}, () => {}), /tool was not run/);
+    const switched = {type: 'fallback', from: {model: 'claude-opus-5-5'}, to: {model: 'claude-opus-4-8'}};
+    reply = () => claudeSse([toolUse, switched, {...toolUse, id: 'toolu_2'}], 'tool_use');
+    const afterSwitch = await claude.streamTurn({...base, turns}, () => {});
+    assert.deepEqual(afterSwitch.toolCalls.map((c) => c.id), ['toolu_2']);
+
+    // Bad key: labelled as Claude (not Gemini), and Gemini takes over with readable history.
+    reply = () =>
+      new Response(JSON.stringify({type: 'error', error: {type: 'authentication_error', message: 'invalid x-api-key'}}), {
+        status: 401,
+        headers: {'Content-Type': 'application/json'},
+      });
+    await assert.rejects(claude.streamTurn({...base, turns}, () => {}), {
+      message: 'Claude API error (401): invalid x-api-key',
+    });
+    let geminiContents = '';
+    const router = new ResilientProviderRouter({
+      monitor,
+      claudeAdapter: claude,
+      geminiAdapter: new GeminiProviderAdapter({
+        monitor,
+        geminiRunner: async ({contents}) => {
+          geminiContents = JSON.stringify(contents);
+          return {text: 'Gemini reply', toolCalls: [], usage: {promptTokens: 1, completionTokens: 1, totalTokens: 2}};
+        },
+      }),
+    });
+    const viaGemini = await router.executeTurn({
+      primaryProvider: 'claude',
+      primaryModel: 'claude-opus-5-5',
+      request: {...base, turns},
+      onDelta: () => {},
+    });
+    assert.equal(viaGemini.usedProvider, 'gemini');
+    assert.ok(!geminiContents.includes('"tool_use"') && geminiContents.includes('Tool results'));
+
+    // Saved settings never send one provider's model to another.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-cfg-'));
+    tempDirs.push(dir);
+    const store = new ProjectMemoryStore(dir);
+    assert.equal(store.getSnapshot().aiConfig.provider, 'claude');
+    assert.equal(store.updateAIConfig({provider: 'gemini'}).model, 'gemini-3.1-flash-lite');
+    assert.equal(store.updateAIConfig({provider: 'claude'}).model, 'claude-opus-5-5');
+    assert.equal(store.updateAIConfig({provider: 'openai-compatible'}).model, 'gpt-4o-mini');
+  } finally {
+    delete process.env.ANTHROPIC_API_KEY;
+    if (prevGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGeminiKey;
+    if (prevOpenAIKey !== undefined) process.env.OPENAI_API_KEY = prevOpenAIKey;
+  }
+});

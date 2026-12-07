@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type {ProjectMemoryStore} from './projectMemory.ts';
+import {modelForProvider, type ProjectMemoryStore} from './projectMemory.ts';
 import {classifyProviderError} from './providerResilience.ts';
 import {
   ResilientProviderRouter,
@@ -54,6 +54,12 @@ PROJECT MEMORY CONTEXT:
 - Testing Status: testsPassed=${memory.testingStatus.testsPassed ?? 'unknown'}, testsFailed=${memory.testingStatus.testsFailed ?? 'unknown'}, lintPassed=${memory.testingStatus.lintPassed ?? 'unknown'}, buildPassed=${memory.testingStatus.buildPassed ?? 'unknown'}
 - Saved Website Profiles:
 ${siteList}
+
+BETTING LOGIC FACTS (read the code before quoting current settings):
+- Default strategy "lowest": bet the Dragon/Tiger side with LESS money, amount = gap, limited by bet step, per-round cap, min balance and max daily loss, only in the last N seconds.
+- The same decision lives in three places that must stay in sync: decideBet() in src/engine/DragonTigerEngine.ts, decide() in public/hbb-mobile.user.js, and computeCappedStrategyDecision() in src/setup/runner.ts.
+- Theoretical RTP at default payouts: Dragon/Tiger 96.15%, Tie 69.23%. Cards are random: the low side does not win more often. Never promise profit or predict a winner.
+- src/engine/supervisor.ts may pause the bot, but never restarts a bot the user stopped and never raises a limit. Dry-Run stays ON by default.
 
 ENGINEERING WORKFLOW:
 1. Inspect before editing: use list_project_files, search_project_code, or read_project_file first.
@@ -162,15 +168,11 @@ export class AgentOrchestrator {
     }
 
     const aiConfig = snapBefore.aiConfig;
-    let configuredModel =
-      aiConfig.provider === 'openai-compatible'
-        ? aiConfig.customOpenAIModel || aiConfig.model
-        : aiConfig.model || 'gemini-3.1-flash-lite';
-    if (aiConfig.provider === 'gemini' && !configuredModel.startsWith('gemini-')) {
-      configuredModel = 'gemini-3.1-flash-lite';
-    } else if (aiConfig.provider === 'openai-compatible' && configuredModel.startsWith('gemini-')) {
-      configuredModel = 'gpt-4o-mini';
-    }
+    const customModel = aiConfig.customOpenAIModel;
+    const configuredModel =
+      aiConfig.provider === 'openai-compatible' && customModel && !customModel.startsWith('gemini-')
+        ? customModel
+        : modelForProvider(aiConfig.provider, aiConfig.model);
 
     const existingTask = opts.taskToResumeId ? this.memory.getTask(opts.taskToResumeId) : null;
     if (opts.taskToResumeId && !existingTask) {
@@ -288,6 +290,9 @@ export class AgentOrchestrator {
         ? 1
         : Math.min(16, Math.max(1, aiConfig.maxStepsPerTask || 8));
 
+      // Fixed for the whole task: Claude rejects replayed thinking if the system prompt changed.
+      const systemInstruction = buildAgentSystemInstruction(this.memory.getSnapshot());
+
       for (let stepIdx = 0; stepIdx < maxSteps; stepIdx++) {
         if (this.tasks.isCancelled(task.id) || abortController.signal.aborted) {
           const cancelledMsg: ChatMessageRecord = {
@@ -338,7 +343,7 @@ export class AgentOrchestrator {
             primaryModel: configuredModel,
             fallbackOpenAIModel: aiConfig.customOpenAIModel || undefined,
             request: {
-              systemInstruction: buildAgentSystemInstruction(this.memory.getSnapshot()),
+              systemInstruction,
               turns,
               tools: retrySummaryOnly ? [] : this.tools.getDefinitions(),
               thinkingDepth: aiConfig.thinkingDepth,
@@ -450,6 +455,7 @@ export class AgentOrchestrator {
           role: 'model',
           text: turnResponse.text,
           rawModelContent: turnResponse.rawModelContent,
+          provider: activeProvider,
         });
 
         // Never execute tools during retrySummaryOnly mode

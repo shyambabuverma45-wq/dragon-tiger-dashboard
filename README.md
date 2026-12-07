@@ -67,7 +67,7 @@ Requires **Node.js 22 or newer**.
 - **Audit Log & CSV Export:** Filterable log with one-click CSV export compatible with the manual importer.
 - **Live Bridge & Embed Kit:** Origin-verified `postMessage` bridge (`source: 'HBB'`, wildcards `*` are never accepted), `HBBEmitter` integration snippet, Self-Test Feed, and manual CSV/JSON paste import.
 - **Setup Center & Database:** Guided connection wizard, AES-256-GCM credential encryption, RBAC (`master_admin`, `operator`, `auditor`), login lockout, TOTP 2FA, backup/restore, Socket.IO real-time strip, embedded **SQLite** (`.agent-data/setup-center.db`) by default or external **MySQL** (`MYSQL_URL`) with tracked migrations (`migrations/001_setup_center.sqlite.sql`, `migrations/001_setup_center.mysql.sql`).
-- **AI Command Center:** Server-side streaming assistant supporting Gemini (`GEMINI_API_KEY`) and optional OpenAI-compatible adapters (`OPENAI_API_KEY`) with circuit breaker & exponential backoff. Never exposes API keys to browser code.
+- **AI Command Center:** Server-side streaming assistant supporting Claude (`ANTHROPIC_API_KEY`), Gemini (`GEMINI_API_KEY`) and optional OpenAI-compatible adapters (`OPENAI_API_KEY`) with circuit breaker & exponential backoff. Never exposes API keys to browser code.
 - **3D / WebXR Desk & PWA:** Interactive Three.js / `xrblocks` 3D table + spatial UI cards and installable offline-capable PWA.
 
 ---
@@ -81,6 +81,8 @@ Copy `.env.example` to `.env` for local configuration (never commit `.env` or lo
 | `NODE_ENV` | `development` | Set to `production` to serve `dist/` and enforce strict startup security checks |
 | `PORT` | `3000` | HTTP server port (`8080` inside Docker / Cloud Run) |
 | `GEMINI_API_KEY` | *(empty)* | Server-side Gemini API key (`@google/genai`). App still runs Simulation without it |
+| `SETUP_ADMIN_CODE` | *(empty)* | **Required on a live server** (production or HTTPS), min 12 characters. Must be entered to create the first Master Admin |
+| `ANTHROPIC_API_KEY` | *(empty)* | Optional server-side Claude API key. If set, Claude is the default provider on a fresh server |
 | `OPENAI_API_KEY` | *(empty)* | Optional server-side OpenAI-compatible adapter key |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Optional base URL for OpenAI-compatible endpoints |
 | `OPENAI_MODEL` | `gpt-4o-mini` | Model ID for the OpenAI-compatible adapter |
@@ -119,7 +121,7 @@ The userscript lets your own authorized Dragon Tiger page stream live table stat
 
 ## Hindi / Hinglish Guide — AI Command Center Kaise Use Karein
 
-1. **Server Key Set Karein (Optional for Simulation):** AI Command Center use karne ke liye server environment mein `GEMINI_API_KEY` (ya `OPENAI_API_KEY`) set karein. Bina key ke bhi poora **Simulation**, **XR/3D Desk**, aur **Setup Center** kaam karta hai.
+1. **Server Key Set Karein (Optional for Simulation):** AI Command Center use karne ke liye server environment mein `ANTHROPIC_API_KEY` ya `GEMINI_API_KEY` (ya `OPENAI_API_KEY`) set karein. Bina key ke bhi poora **Simulation**, **XR/3D Desk**, aur **Setup Center** kaam karta hai.
 2. **Tab Kholen:** Dashboard mein **AI Command** tab par click karein.
 3. **Natural Language Commands (Hindi/Hinglish/English):**
    - `"Last round mein bot ne Dragon par bet kyun lagaya?"` — bot decision aur exposure gap explain karta hai.
@@ -189,7 +191,7 @@ node --experimental-strip-types server.ts
 - **Server exits immediately in production (`SETUP_ENCRYPTION_KEY` error):**  
   In `NODE_ENV=production`, `server.ts` intentionally refuses to start without a valid 32-byte key (64 hex chars or 32-byte base64). Generate one with `openssl rand -hex 32` and export it as `SETUP_ENCRYPTION_KEY`.
 - **AI Command Center says API key missing:**  
-  Verify `GEMINI_API_KEY` (or `OPENAI_API_KEY`) is set in server environment variables, not browser code. Simulation, Learn, 3D/XR, and Setup Center continue working without AI keys.
+  Verify `ANTHROPIC_API_KEY` or `GEMINI_API_KEY` (or `OPENAI_API_KEY`) is set in server environment variables, not browser code. Simulation, Learn, 3D/XR, and Setup Center continue working without AI keys.
 - **Cross-origin request denied (`403`):**  
   Check that `ALLOWED_AGENT_ORIGINS` includes the exact `https://host` origin (never `*` and never `"null"` from sandboxed iframes).
 - **MySQL vs SQLite:**  

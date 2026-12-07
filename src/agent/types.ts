@@ -1,4 +1,4 @@
-export type CloudAIProviderId = 'gemini' | 'openai-compatible';
+export type CloudAIProviderId = 'gemini' | 'openai-compatible' | 'claude';
 
 export type ThinkingDepth = 'low' | 'medium' | 'high';
 

@@ -87,7 +87,8 @@ export interface DiscoveryPollSample {
 export interface ApiDiscoveryState {
   siteUrl: string;
   endpoints: DiscoveryEndpoints;
-  fieldMapping: DiscoveryFieldMapping;
+  /** betTemplate: optional JSON body for the bet POST, see buildBetBody(). */
+  fieldMapping: DiscoveryFieldMapping & {betTemplate?: string};
   confidence: Record<keyof DiscoveryFieldMapping, FieldConfidence>;
   pollSamples: DiscoveryPollSample[];
   verified: boolean;

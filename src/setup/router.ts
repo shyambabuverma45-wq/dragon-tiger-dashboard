@@ -4,11 +4,11 @@ import {validateExternalUrl} from './crypto.ts';
 import type {SessionRecord, SetupDatabase} from './database.ts';
 import {parseCapturedNetworkRequest} from './discovery.ts';
 import {createRateLimiter} from './rateLimit.ts';
-import {type DeploymentContext, loadBackendVersion, SetupBotController} from './runner.ts';
+import {buildBetBody, type DeploymentContext, loadBackendVersion, SetupBotController} from './runner.ts';
 import type {
+  ApiDiscoveryState,
   BetLimitPreset,
   DiscoveryEndpoints,
-  DiscoveryFieldMapping,
   SetupUserRole,
 } from './types.ts';
 
@@ -67,6 +67,18 @@ function timingSafeEquals(a: string, b: string): boolean {
   const bufB = Buffer.from(b, 'utf8');
   if (bufA.length !== bufB.length) return false;
   return crypto.timingSafeEqual(bufA, bufB);
+}
+
+/** Until an admin exists, anyone with the link could claim a public server; this code stops that. */
+function checkSetupCode(req: Request): string | null {
+  const expected = process.env.SETUP_ADMIN_CODE?.trim() ?? '';
+  const isPublic = process.env.NODE_ENV === 'production' || isRequestHttps(req);
+  if (!expected && !isPublic) return null;
+  if (expected.length < 12) {
+    return 'Server par SETUP_ADMIN_CODE (kam se kam 12 akshar) set karein, phir Master Admin banayein.';
+  }
+  const given = typeof req.body?.setupCode === 'string' ? req.body.setupCode.trim() : '';
+  return timingSafeEquals(given, expected) ? null : 'Setup Code galat hai.';
 }
 
 export function createSetupRouter(opts: {
@@ -203,6 +215,12 @@ export function createSetupRouter(opts: {
     const liveAutoBet = req.body?.liveAutoBet === true;
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
 
+    const codeError = db.needsMasterAdmin() ? checkSetupCode(req) : null;
+    if (codeError) {
+      res.status(403).json({error: codeError, code: 'SETUP_CODE_REQUIRED'});
+      return;
+    }
+
     const created = db.createMasterAdmin(username, password, ip);
     if (!created.ok) {
       res.status(400).json({error: created.error});
@@ -256,7 +274,9 @@ export function createSetupRouter(opts: {
     const deployCtx = getDeployCtx(req);
 
     let quickStartError: string | undefined;
-    if (siteUrl && (result.user.role === 'master_admin' || result.user.role === 'operator')) {
+    if (siteUrl && controller.getLiveStrip().killed) {
+      quickStartError = 'KILL BOT is engaged. Signing in does not clear it; press Start Bot yourself.';
+    } else if (siteUrl && (result.user.role === 'master_admin' || result.user.role === 'operator')) {
       const qs = await controller.quickStartWithWebsite(
         result.user.username,
         {
@@ -532,12 +552,17 @@ export function createSetupRouter(opts: {
           }
         }
       }
-      const fieldMapping = (req.body?.fieldMapping ?? {}) as Partial<DiscoveryFieldMapping>;
+      const fieldMapping = (req.body?.fieldMapping ?? {}) as ApiDiscoveryState['fieldMapping'];
+      const template = buildBetBody(fieldMapping, {side: 'Dragon', amount: 100, roundId: '1'});
+      if (!template.ok) {
+        res.status(400).json({error: template.error});
+        return;
+      }
       db.saveDiscovery(
         sess.user.username,
         {
           endpoints: endpoints as DiscoveryEndpoints,
-          fieldMapping: fieldMapping as DiscoveryFieldMapping,
+          fieldMapping,
         },
         'discovery_mapping_edited'
       );

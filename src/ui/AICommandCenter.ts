@@ -306,7 +306,7 @@ export function createAICommandCenter(
 
         <div class="learn-item">
           <h3>Cloud AI Provider Adapter (Server-Side Env Only)</h3>
-          <p class="panel-sub">API keys live exclusively in server environment variables (GEMINI_API_KEY / OPENAI_API_KEY) and are never requested or stored in the browser.</p>
+          <p class="panel-sub">API keys live exclusively in server environment variables (ANTHROPIC_API_KEY / GEMINI_API_KEY / OPENAI_API_KEY) and are never requested or stored in the browser.</p>
           <div class="agent-provider-cards" data-ag="providerCards"></div>
 
           <div class="agent-form-grid">
@@ -315,6 +315,7 @@ export function createAICommandCenter(
               <select class="select-input" data-ag="providerSelect">
                 <option value="gemini">Gemini Cloud AI (@google/genai)</option>
                 <option value="openai-compatible">OpenAI-Compatible API</option>
+                <option value="claude">Claude (Anthropic API)</option>
               </select>
             </label>
             <label class="agent-field">
@@ -822,7 +823,7 @@ export function createAICommandCenter(
       configNoticeTitle.textContent = `API Key Missing (${memory.aiConfig.provider})`;
       configNoticeText.textContent = anyConfigured
         ? `Selected provider (${memory.aiConfig.provider}) is missing its server API key. Switch provider in AI & PWA or configure the key on the server.`
-        : 'Server environment me GEMINI_API_KEY (ya OPENAI_API_KEY) configure karein taaki AI chat completions chal sakein. Workspace IDE, File Manager, Code Editor, Tests aur ZIP Export abhi bhi active hain.';
+        : 'Server environment me ANTHROPIC_API_KEY ya GEMINI_API_KEY (ya OPENAI_API_KEY) configure karein taaki AI chat completions chal sakein. Workspace IDE, File Manager, Code Editor, Tests aur ZIP Export abhi bhi active hain.';
       options?.onStatusChange?.('api_key_missing', warnLabel);
     }
 
@@ -1170,6 +1171,16 @@ export function createAICommandCenter(
       modelSelect.value = currentModel && valid.includes(currentModel) ? currentModel : 'gemini-3.1-flash-lite';
       customModelInput.disabled = true;
       customModelInput.placeholder = 'Gemini provider active (auto-managed)';
+    } else if (provider === 'claude') {
+      modelSelect.innerHTML = `
+        <option value="claude-opus-5-5">claude-opus-5-5 (Default)</option>
+        <option value="claude-sonnet-5-5">claude-sonnet-5-5 (Lower cost)</option>
+        <option value="claude-haiku-5-5">claude-haiku-5-5 (Lowest cost)</option>
+      `;
+      const valid = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
+      modelSelect.value = currentModel && valid.includes(currentModel) ? currentModel : 'claude-opus-5-5';
+      customModelInput.disabled = true;
+      customModelInput.placeholder = 'Claude provider active (auto-managed)';
     } else {
       modelSelect.innerHTML = `
         <option value="gpt-4o-mini">gpt-4o-mini (OpenAI-Compatible)</option>
