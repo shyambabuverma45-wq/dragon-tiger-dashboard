@@ -107,7 +107,7 @@ export function evaluateSetupHealth(
       key: 'timer',
       label: 'Timer read',
       level: 'ok',
-      badgeText: `${Math.ceil(snap.timeRemaining)}s`,
+      badgeText: `${Math.ceil(snap.live.timer)}s`,
       hint: 'Countdown timer selector verified and reading live.',
     };
   }
@@ -135,12 +135,12 @@ export function evaluateSetupHealth(
       badgeText: 'Missing',
       hint: 'Open HBB Setup on the game page and tap Pick for balance.',
     };
-  } else if (snap.lowBalanceHalted) {
+  } else if (live.balance <= snap.settings.safety.minBalance) {
     balRow = {
       key: 'balance',
       label: 'Balance read',
       level: 'warn',
-      badgeText: `${snap.botBalance.toLocaleString()} (0/Low Pts)`,
+      badgeText: `${live.balance.toLocaleString()} (0/Low Pts)`,
       hint: `Balance is 0 or at/below minBalance (${snap.settings.safety.minBalance}). Bot betting paused; Live Card Reveal remains ACTIVE.`,
     };
   } else {
@@ -148,7 +148,7 @@ export function evaluateSetupHealth(
       key: 'balance',
       label: 'Balance read',
       level: 'ok',
-      badgeText: snap.botBalance.toLocaleString(),
+      badgeText: live.balance.toLocaleString(),
       hint: 'Wallet balance selector verified and updating.',
     };
   }

@@ -599,7 +599,7 @@ export function buildLiveConnectionDiagnostics(input: {
   };
 
   const hasCards = Boolean(snap.liveCards?.dragon || snap.liveCards?.tiger);
-  const zeroBalObserver = snap.botBalance <= 0;
+  const zeroBalObserver = snap.live.balance <= 0;
   const streamActive = snap.live.lastMessageAt !== null && (Boolean(snap.live.externalRoundId) || snap.live.messageCount > 0);
   const streamItem: LiveConnectionDiagItem = {
     id: 'stream',

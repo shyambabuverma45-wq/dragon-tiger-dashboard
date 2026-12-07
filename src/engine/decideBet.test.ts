@@ -1451,3 +1451,59 @@ test('DragonTigerEngine increments dryRunRoundsCompleted on SIM-1 -> SIM-2 simul
   assert.equal(snap.live.dryRun, true);
   assert.equal(snap.botBalance, 0.99);
 });
+
+test('live bridge messages never touch a running Simulation, and each mode keeps its own balance and risk state', () => {
+  const origin = 'https://game.example.com';
+  const engine = new DragonTigerEngine();
+  engine.setLiveOrigin(origin);
+  let ts = 0;
+  const live = (patch: Record<string, unknown> = {}) =>
+    engine.handleBridgeMessage({
+      origin,
+      source: null,
+      data: {
+        source: 'HBB', type: 'state', timestamp: ++ts, roundId: 'L1', timer: 0, balance: 0.49,
+        dragonTotal: 0, tigerTotal: 0, tieTotal: 0, dryRun: true, running: false, ...patch,
+      },
+    });
+  const simState = () => {
+    const s = engine.getSnapshot();
+    return [s.phase, s.roundId, s.timeRemaining, s.botBalance, s.botEnabled, s.lowBalanceHalted, s.botBetsCountThisRound, s.dailyCombinedHousePnL, s.exposureHistory.length];
+  };
+
+  const before = simState();
+  live();
+  live({roundId: 'L2'});
+  engine.handleBridgeMessage({origin, source: null, data: {source: 'HBB', type: 'bet', side: 'Tiger', amount: 5, roundId: 'L2', time: '1'}});
+  assert.deepEqual(simState(), before);
+  assert.equal(engine.getSnapshot().live.messageCount, 3, 'the bridge itself still counts as connected');
+
+  // LIVE shows the real values and stays halted on low balance
+  engine.setMode('LIVE');
+  let s = engine.getSnapshot();
+  assert.equal(s.botBalance, 0.49);
+  assert.equal(s.timeRemaining, 0);
+  assert.equal(s.lowBalanceHalted, true);
+
+  // Back to a Simulation parked on a settled round: it resumes there and is not settled twice
+  engine.setMode('SIMULATION');
+  assert.deepEqual(simState(), before);
+  engine.forceNextPhase();
+  const settled = simState();
+  assert.equal(settled[0], 'RESULT');
+  engine.setMode('LIVE');
+  live();
+  engine.setMode('SIMULATION');
+  assert.deepEqual(simState(), settled);
+
+  // Resetting the Simulation cannot unlock LIVE, and KILL covers both modes
+  engine.resetDailyRisk();
+  engine.setMode('LIVE');
+  assert.equal(engine.getSnapshot().lowBalanceHalted, true);
+  engine.setMode('SIMULATION');
+  engine.killBot();
+  engine.setMode('LIVE');
+  s = engine.getSnapshot();
+  assert.equal(s.killEngaged, true);
+  assert.equal(s.botEnabled, false);
+});

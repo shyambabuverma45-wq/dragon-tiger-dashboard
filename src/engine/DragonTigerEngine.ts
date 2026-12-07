@@ -723,8 +723,52 @@ export class DragonTigerEngine {
   private auditCounter = 0;
   private messageHandler: ((event: MessageEvent) => void) | null = null;
 
+  // Balance, timer and risk state of the mode that is NOT active (KILL and settings are shared).
+  private parkedModeState = {...this.readModeState(), exposureHistory: [] as RoundExposureRecord[]};
+
   constructor() {
     this.seedInitialOpeningBets();
+  }
+
+  private readModeState() {
+    return {
+      phase: this.phase,
+      timeRemaining: this.timeRemaining,
+      botEnabled: this.botEnabled,
+      dailyLossLimitHit: this.dailyLossLimitHit,
+      lowBalanceHalted: this.lowBalanceHalted,
+      botBalance: this.botBalance,
+      botBetThisRound: this.botBetThisRound,
+      botBetsCountThisRound: this.botBetsCountThisRound,
+      peakExposureThisRound: this.peakExposureThisRound,
+      dailyTablePnL: this.dailyTablePnL,
+      dailyHouseAccountPnL: this.dailyHouseAccountPnL,
+      dailyPlayersOnlyPnL: this.dailyPlayersOnlyPnL,
+      cumulativeExposureWithoutBot: this.cumulativeExposureWithoutBot,
+      cumulativeExposureWithBot: this.cumulativeExposureWithBot,
+      lastSideBetResult: this.lastSideBetResult,
+      dailySideBetPnL: this.dailySideBetPnL,
+      dailySideBetTurnover: this.dailySideBetTurnover,
+      sideBetRoundsSettled: this.sideBetRoundsSettled,
+      exposureHistory: this.exposureHistory,
+    };
+  }
+
+  private swapModeState(): void {
+    const current = this.readModeState();
+    Object.assign(this, this.parkedModeState);
+    this.parkedModeState = current;
+  }
+
+  /** Live data may arrive while Simulation is on screen; it must only change the LIVE state. */
+  private applyToLiveState(apply: () => void): void {
+    if (this.mode === 'LIVE') return apply();
+    this.swapModeState();
+    try {
+      apply();
+    } finally {
+      this.swapModeState();
+    }
   }
 
   private seedInitialOpeningBets(): void {
@@ -1083,6 +1127,7 @@ export class DragonTigerEngine {
   setMode(mode: AppMode): void {
     if (this.mode === mode) return;
     this.mode = mode;
+    this.swapModeState();
     if (mode === 'LIVE') {
       this.simulatePlayers = false;
       this.roundId = this.liveExternalRoundId;
@@ -1231,9 +1276,9 @@ export class DragonTigerEngine {
     this.liveMessageCount += 1;
 
     if (data.type === 'state') {
-      this.applyExternalState(data);
+      this.applyToLiveState(() => this.applyExternalState(data));
     } else if (data.type === 'bet') {
-      this.applyExternalBet(data);
+      this.applyToLiveState(() => this.applyExternalBet(data));
     } else if (data.type === 'autosetup-report') {
       this.liveAutoSetupReport = this.parseAutoSetupReport(data);
     } else if (data.type === 'pong') {
@@ -1835,7 +1880,7 @@ export class DragonTigerEngine {
           let imported = 0;
           for (const item of parsed) {
             if (item && typeof item === 'object') {
-              this.applyExternalBet(item as Record<string, unknown>);
+              this.applyToLiveState(() => this.applyExternalBet(item as Record<string, unknown>));
               imported++;
             }
           }
@@ -1856,11 +1901,11 @@ export class DragonTigerEngine {
           this.liveLastMessageAt = Date.now();
           this.liveMessageCount += 1;
           if (obj.type === 'bet') {
-            this.applyExternalBet(obj);
+            this.applyToLiveState(() => this.applyExternalBet(obj));
           } else if (obj.type === 'autosetup-report') {
             this.liveAutoSetupReport = this.parseAutoSetupReport(obj);
           } else {
-            this.applyExternalState(obj);
+            this.applyToLiveState(() => this.applyExternalState(obj));
           }
           this.emit();
           return {
@@ -1973,6 +2018,7 @@ export class DragonTigerEngine {
   killBot(): void {
     this.killEngaged = true;
     this.botEnabled = false;
+    this.parkedModeState.botEnabled = false;
     if (this.mode === 'LIVE') {
       this.sendLiveCommand('kill');
     }
@@ -2389,7 +2435,10 @@ export class DragonTigerEngine {
         : null;
     const stale = ageSec !== null && ageSec > 3;
 
+    const liveState = this.mode === 'LIVE' ? this.readModeState() : this.parkedModeState;
     const live: LiveConnectionState = {
+      timer: liveState.timeRemaining,
+      balance: liveState.botBalance,
       origin: this.liveOrigin,
       originValid: Boolean(this.liveOrigin),
       connected: this.liveLastMessageAt !== null && !stale,

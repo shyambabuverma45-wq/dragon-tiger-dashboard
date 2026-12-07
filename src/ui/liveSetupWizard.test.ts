@@ -53,6 +53,8 @@ function makeReadySnapshot(nowMs: number, overrides?: Partial<SimulationSnapshot
     ...base,
     mode: 'LIVE',
     live: {
+      timer: base.timeRemaining,
+      balance: base.botBalance,
       origin: 'https://game.example.com',
       originValid: true,
       connected: true,

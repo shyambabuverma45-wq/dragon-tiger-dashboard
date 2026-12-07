@@ -318,6 +318,9 @@ export interface AutoSetupReport {
 }
 
 export interface LiveConnectionState {
+  /** Last values read from the live table, also while Simulation is on screen. */
+  timer: number;
+  balance: number;
   origin: string;
   originValid: boolean;
   connected: boolean;
