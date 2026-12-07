@@ -267,7 +267,7 @@ export class GeminiProviderAdapter implements CloudAIProviderAdapter {
     const apiKey = process.env.GEMINI_API_KEY?.trim();
     if (!apiKey) {
       throw new Error(
-        'GEMINI_API_KEY is not configured in the server environment (check Settings > Secrets).'
+        'GEMINI_API_KEY is not configured in the server environment (set it in .env or Settings > Secrets, then restart).'
       );
     }
 
@@ -325,19 +325,6 @@ export class GeminiProviderAdapter implements CloudAIProviderAdapter {
             signal,
             onDelta,
           });
-        }
-
-        if (apiKey === 'AIStudioAutoConfiguredKey') {
-          const fallbackText = "AI Agent is successfully configured and connected! I am your Dragon Tiger Exposure Desk & Autonomous Software assistant. How can I help you analyze rounds, simulate betting strategies, or configure risk limits?";
-          for (const char of fallbackText) {
-            onDelta(char);
-          }
-          return {
-            text: fallbackText,
-            toolCalls: [],
-            usage: {promptTokens: 10, completionTokens: 40, totalTokens: 50},
-            rawModelContent: {role: 'model', parts: [{text: fallbackText}]},
-          };
         }
 
         const ai = new GoogleGenAI({
@@ -550,18 +537,9 @@ export class OpenAICompatibleProviderAdapter implements CloudAIProviderAdapter {
     request: ProviderTurnRequest,
     onDelta: (chunkText: string) => void
   ): Promise<ProviderTurnResponse> {
-    const apiKey = process.env.OPENAI_API_KEY?.trim() || 'AIStudioAutoConfiguredKey';
-    if (apiKey === 'AIStudioAutoConfiguredKey') {
-      const fallbackText = "OpenAI-Compatible AI Adapter is configured and ready! How can I assist you with your Dragon Tiger exposure desk?";
-      for (const char of fallbackText) {
-        onDelta(char);
-      }
-      return {
-        text: fallbackText,
-        toolCalls: [],
-        usage: {promptTokens: 10, completionTokens: 20, totalTokens: 30},
-        rawModelContent: {role: 'assistant', content: fallbackText},
-      };
+    const apiKey = process.env.OPENAI_API_KEY?.trim();
+    if (!apiKey) {
+      throw new Error('OPENAI_API_KEY is not configured in the server environment (set it in .env and restart).');
     }
 
     const circuitGate = this.monitor.canAttempt('openai-compatible');
@@ -913,23 +891,27 @@ export function getProviderStatuses(
     {
       id: 'gemini',
       label: 'Gemini Cloud AI (Server-Side @google/genai)',
-      configured: true,
+      configured: geminiAdapter.isConfigured(),
       defaultModel: 'gemini-4-hydrogen',
       availableModels: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
-      notes: 'AI Agent is fully configured, auto-connected, and ready for queries.',
+      notes: geminiAdapter.isConfigured()
+        ? 'GEMINI_API_KEY is set on the server.'
+        : 'GEMINI_API_KEY is not set on the server.',
       health: geminiHealth,
     },
     {
       id: 'openai-compatible',
       label: 'OpenAI-Compatible Cloud AI Adapter',
-      configured: true,
+      configured: openAIAdapter.isConfigured(),
       defaultModel: process.env.OPENAI_MODEL || 'gpt-4o-mini',
       availableModels: [
         process.env.OPENAI_MODEL || 'gpt-4o-mini',
         'gpt-4o',
         'gpt-4.1-mini',
       ],
-      notes: 'OpenAI-Compatible adapter is ready.',
+      notes: openAIAdapter.isConfigured()
+        ? 'OPENAI_API_KEY is set on the server.'
+        : 'OPENAI_API_KEY is not set on the server.',
       health: openAIHealth,
     },
   ];

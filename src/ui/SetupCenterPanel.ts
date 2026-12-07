@@ -226,8 +226,8 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
           </div>
           <div class="setup-checks-row">
             <label class="setup-check">
-              <input type="checkbox" name="liveAutoBet" checked />
-              <span>Auto-Bet Live on Website after login (uncheck for Dry Run)</span>
+              <input type="checkbox" name="liveAutoBet" />
+              <span>Auto-Bet Live on Website after login (places real bets; leave off for Dry Run)</span>
             </label>
           </div>
           <div class="setup-actions-row">
@@ -261,7 +261,7 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
           </div>
           <div class="setup-checks-row">
             <label class="setup-check">
-              <input type="checkbox" name="liveAutoBet" checked />
+              <input type="checkbox" name="liveAutoBet" />
               <span>Auto-Bet Live on Website after login (place real bets)</span>
             </label>
           </div>
@@ -596,6 +596,10 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
               </tbody>
             </table>
           </div>
+          <label class="setup-field"><span>Bet Body Template (JSON, optional)</span>
+            <textarea class="import-textarea" name="betTemplate" rows="3" spellcheck="false" placeholder="${esc('{"selection":"{{side:D|T|X}}","stake":{{amount}},"round":"{{roundId}}"}')}">${esc(d.fieldMapping.betTemplate ?? '')}</textarea>
+          </label>
+          <p class="setup-help">Site ke API docs jaisa JSON likhein. {{side:D|T|X}} = Dragon|Tiger|Tie ke codes. Khaali chhodein to upar ki Bet Side / Amount keys use hongi. Amount hamesha {{amount}} ho; fixed number sirf ID/code/type wale fields me chalega. Password ya API key yahan na likhein. Dry Run me "Send test entry" poora JSON dikhata hai.</p>
           <div class="setup-actions-row">
             <button type="submit" class="btn btn-outline btn-sm" ${busy ? 'disabled' : ''}>Save Mapping &amp; Verify</button>
           </div>
@@ -1244,7 +1248,7 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
     if (formName === 'bootstrap-admin') {
       const siteUrl = val('siteUrl').trim();
       const liveAutoBet =
-        form.querySelector<HTMLInputElement>('input[name="liveAutoBet"]')?.checked ?? true;
+        form.querySelector<HTMLInputElement>('input[name="liveAutoBet"]')?.checked ?? false;
       void runAction(async () => {
         const next = await client.createMasterAdmin(val('username'), val('password'), {
           siteUrl: siteUrl || undefined,
@@ -1268,7 +1272,7 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
     } else if (formName === 'login') {
       const siteUrl = val('siteUrl').trim();
       const liveAutoBet =
-        form.querySelector<HTMLInputElement>('input[name="liveAutoBet"]')?.checked ?? true;
+        form.querySelector<HTMLInputElement>('input[name="liveAutoBet"]')?.checked ?? false;
       void runAction(async () => {
         const next = await client.login(
           val('username'),
@@ -1293,7 +1297,7 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
       const siteUrl = val('siteUrl').trim();
       const betLimitPreset = val('betLimitPreset') as BetLimitPreset;
       const liveAutoBet =
-        form.querySelector<HTMLInputElement>('input[name="liveAutoBet"]')?.checked ?? true;
+        form.querySelector<HTMLInputElement>('input[name="liveAutoBet"]')?.checked ?? false;
       void runAction(async () => {
         const next = await client.quickStart({
           siteUrl,
@@ -1377,6 +1381,7 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
               balance: val('map_balance'),
               betSide: val('map_betSide'),
               betAmount: val('map_betAmount'),
+              betTemplate: val('betTemplate'),
             },
             verifyAfterSave: true,
           }),

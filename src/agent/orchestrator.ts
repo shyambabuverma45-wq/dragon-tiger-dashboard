@@ -55,6 +55,12 @@ PROJECT MEMORY CONTEXT:
 - Saved Website Profiles:
 ${siteList}
 
+BETTING LOGIC FACTS (read the code before quoting current settings):
+- Default strategy "lowest": bet the Dragon/Tiger side with LESS money, amount = gap, limited by bet step, per-round cap, min balance and max daily loss, only in the last N seconds.
+- The same decision lives in three places that must stay in sync: decideBet() in src/engine/DragonTigerEngine.ts, decide() in public/hbb-mobile.user.js, and computeCappedStrategyDecision() in src/setup/runner.ts.
+- Theoretical RTP at default payouts: Dragon/Tiger 96.15%, Tie 69.23%. Cards are random: the low side does not win more often. Never promise profit or predict a winner.
+- src/engine/supervisor.ts may pause the bot, but never restarts a bot the user stopped and never raises a limit. Dry-Run stays ON by default.
+
 ENGINEERING WORKFLOW:
 1. Inspect before editing: use list_project_files, search_project_code, or read_project_file first.
 2. Make modular edits with write_project_file, patch_project_file, or generate_code_module (pre-edit backups are created automatically).

@@ -33,6 +33,22 @@ const SENSITIVE_CONFIG_PATHS = new Set([
   'src/agent/bridgeChannel.ts',
 ]);
 
+// Betting, limit, KILL / Dry-Run, supervisor and agent-permission code; tests run as code and guard all of it.
+const SAFETY_CRITICAL_PATHS =
+  /^(src\/(engine|setup|agent)\/.*|public\/hbb-mobile\.user\.js|src\/ui\/(supervisorcard|dashboardview|livebridgepanel|setupcenterpanel|controlstrip)\.ts|.*\.test\.ts)$/;
+
+/** Read-only or fixed project commands; anything else (e.g. node -e) could rewrite protected files. */
+function isSafeTerminalCommand(cmd: string, args: string[]): boolean {
+  const joined = args.join(' ');
+  if (joined === '--version') return true;
+  if (cmd === 'npm') return /^(test|run (test|lint|build))$/.test(joined);
+  return (
+    cmd === 'git' &&
+    ['status', 'diff', 'log', 'show'].includes(args[0]) &&
+    args.slice(1).every((a) => !a.startsWith('-') || ['--stat', '--oneline', '--short'].includes(a))
+  );
+}
+
 const VP_VIOLATION_PATTERNS = [
   /\b(real[\s_-]*money|cash[\s_-]*out|withdraw(al)?s?|deposit(s)?|payment[\s_-]*gateway|stripe|paypal|upi[\s_-]*transfer)\b/i,
   /\b(placeSideBet|clickSideBet|autoWagerSideBet|submitRealMoney)\b/i,
@@ -199,7 +215,11 @@ export function classifyToolAction(
     }
     // Normalize "src//x", "src/./x" and compare case-insensitively (Windows FS is case-insensitive)
     const normalizedLower = path.posix.normalize(filePath).toLowerCase();
-    if ([...SENSITIVE_CONFIG_PATHS].some((p) => p.toLowerCase() === normalizedLower)) {
+    if (
+      toolName === 'rollback_project_file' || // only a changeId is known here, so the file may be protected
+      SAFETY_CRITICAL_PATHS.test(normalizedLower) ||
+      [...SENSITIVE_CONFIG_PATHS].some((p) => p.toLowerCase() === normalizedLower)
+    ) {
       return {
         decision: 'approval_required',
         category: 'sensitive_config',
@@ -292,6 +312,13 @@ export function classifyToolAction(
         decision: 'approval_required',
         category: 'sensitive_config',
         reason: 'Package dependency modification requires user approval.',
+      };
+    }
+    if (!isSafeTerminalCommand(cmd, subArgs)) {
+      return {
+        decision: 'approval_required',
+        category: 'sensitive_config',
+        reason: 'This command can run code or change files, so it requires user approval.',
       };
     }
     return {

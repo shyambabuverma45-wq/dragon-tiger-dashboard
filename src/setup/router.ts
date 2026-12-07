@@ -4,11 +4,11 @@ import {validateExternalUrl} from './crypto.ts';
 import type {SessionRecord, SetupDatabase} from './database.ts';
 import {parseCapturedNetworkRequest} from './discovery.ts';
 import {createRateLimiter} from './rateLimit.ts';
-import {type DeploymentContext, loadBackendVersion, SetupBotController} from './runner.ts';
+import {buildBetBody, type DeploymentContext, loadBackendVersion, SetupBotController} from './runner.ts';
 import type {
+  ApiDiscoveryState,
   BetLimitPreset,
   DiscoveryEndpoints,
-  DiscoveryFieldMapping,
   SetupUserRole,
 } from './types.ts';
 
@@ -256,7 +256,9 @@ export function createSetupRouter(opts: {
     const deployCtx = getDeployCtx(req);
 
     let quickStartError: string | undefined;
-    if (siteUrl && (result.user.role === 'master_admin' || result.user.role === 'operator')) {
+    if (siteUrl && controller.getLiveStrip().killed) {
+      quickStartError = 'KILL BOT is engaged. Signing in does not clear it; press Start Bot yourself.';
+    } else if (siteUrl && (result.user.role === 'master_admin' || result.user.role === 'operator')) {
       const qs = await controller.quickStartWithWebsite(
         result.user.username,
         {
@@ -532,12 +534,17 @@ export function createSetupRouter(opts: {
           }
         }
       }
-      const fieldMapping = (req.body?.fieldMapping ?? {}) as Partial<DiscoveryFieldMapping>;
+      const fieldMapping = (req.body?.fieldMapping ?? {}) as ApiDiscoveryState['fieldMapping'];
+      const template = buildBetBody(fieldMapping, {side: 'Dragon', amount: 100, roundId: '1'});
+      if (!template.ok) {
+        res.status(400).json({error: template.error});
+        return;
+      }
       db.saveDiscovery(
         sess.user.username,
         {
           endpoints: endpoints as DiscoveryEndpoints,
-          fieldMapping: fieldMapping as DiscoveryFieldMapping,
+          fieldMapping,
         },
         'discovery_mapping_edited'
       );

@@ -271,6 +271,20 @@ export class SetupDatabase {
     return this.migrationName;
   }
 
+  /** Stores today's highest balance for a site and returns it. */
+  recordDailyPeak(site: string, day: string, balance: number): number {
+    this.db
+      .prepare(
+        `INSERT INTO bot_daily_peak (site, day, balance) VALUES (?, ?, ?)
+         ON CONFLICT(site, day) DO UPDATE SET balance = excluded.balance WHERE excluded.balance > balance`
+      )
+      .run(site, day, balance);
+    const row = this.db
+      .prepare('SELECT balance FROM bot_daily_peak WHERE site = ? AND day = ?')
+      .get(site, day) as {balance: number};
+    return Number(row.balance);
+  }
+
   getAppSecretMetadata(name: string): {exists: boolean; createdAt: string | null} {
     const row = this.sqlDriver.queryOne<{created_at: string}>(
       'SELECT created_at FROM app_secrets WHERE name = ?',

@@ -1056,11 +1056,6 @@ export async function startAgentServer(port?: number): Promise<void> {
     );
   }
 
-
-  if (process.env.NODE_ENV !== 'test' && !process.env.GEMINI_API_KEY?.trim()) {
-    process.env.GEMINI_API_KEY = 'AIStudioAutoConfiguredKey';
-  }
-
   const listenPort = resolveServerPort(port);
   const workspaceRoot = process.cwd();
   const {app, setup} = createAgentExpressApp({workspaceRoot});
