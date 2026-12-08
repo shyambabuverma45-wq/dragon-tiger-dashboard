@@ -1,5 +1,3 @@
-import { GoogleGenAI } from '@google/genai';
-
 interface StreamPacket {
   id: string;
   round: string;
@@ -429,12 +427,16 @@ export function createApiInspectorPanel(): ApiInspectorController {
         render();
 
         try {
-          const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-          const response = await ai.models.generateContent({
-            model: 'gemini-2.5-flash',
-            contents: promptText
+          const res = await fetch('/api/ai/analyze', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ prompt: promptText })
           });
-          aiResponse = response.text || 'No response returned from Gemini.';
+          const data = await res.json();
+          if (!res.ok) {
+            throw new Error(data.error || 'Server error during AI analysis');
+          }
+          aiResponse = data.text || 'No response returned from Gemini.';
         } catch (err: any) {
           aiResponse = `AI Error: ${err?.message || err}`;
         } finally {

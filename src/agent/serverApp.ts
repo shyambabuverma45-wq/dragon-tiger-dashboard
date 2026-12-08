@@ -30,6 +30,7 @@ import {AGENT_TOOLS, ToolExecutionEngine} from './toolEngine.ts';
 import {registerOpenClawRoutes} from './openClawBridge.ts';
 import type {AgentBootstrapPayload, AgentSSEEvent} from './types.ts';
 import {buildProjectZipBuffer} from './zipExporter.ts';
+import {GoogleGenAI} from '@google/genai';
 
 export interface AgentServerContext {
   app: Express;
@@ -549,6 +550,25 @@ export function createAgentExpressApp(opts?: {
       return;
     }
     res.json({conversation, memory: memory.getSnapshot()});
+  });
+
+  app.post('/api/ai/analyze', async (req, res) => {
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt : '';
+    if (!prompt.trim()) {
+      res.status(400).json({error: 'Prompt cannot be empty.'});
+      return;
+    }
+    try {
+      const apiKey = process.env.GEMINI_API_KEY || 'AIStudioAutoConfiguredKey';
+      const ai = new GoogleGenAI({apiKey});
+      const response = await ai.models.generateContent({
+        model: 'gemini-2.5-flash',
+        contents: prompt,
+      });
+      res.json({text: response.text || 'No response returned from Gemini.'});
+    } catch (err: any) {
+      res.status(502).json({error: err?.message || String(err)});
+    }
   });
 
   app.post('/api/agent/chat', async (req, res) => {
