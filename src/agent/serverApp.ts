@@ -10,6 +10,7 @@ import {
   tryDecodeExact32ByteKey,
 } from '../setup/crypto.ts';
 import {SetupDatabase} from '../setup/database.ts';
+import {createRateLimiter} from '../setup/rateLimit.ts';
 import {createSetupRouter, type SetupRouterContext} from '../setup/router.ts';
 import {SetupBotController} from '../setup/runner.ts';
 import {applyDriverMigrations, MysqlSqlDriver} from '../setup/sqlDriver.ts';
@@ -173,6 +174,8 @@ export function createAgentExpressApp(opts?: {
   router?: ResilientProviderRouter;
   setupDbPath?: string;
   setupAllowLoopback?: boolean;
+  aiAnalyzeRunner?: (prompt: string) => Promise<string>;
+  aiRateLimitMax?: number;
 }): AgentServerContext {
   const workspaceRoot = path.resolve(opts?.workspaceRoot || process.cwd());
   const memory = new ProjectMemoryStore(workspaceRoot, opts?.dataSubDir || '.agent-data');
@@ -552,24 +555,94 @@ export function createAgentExpressApp(opts?: {
     res.json({conversation, memory: memory.getSnapshot()});
   });
 
-  app.post('/api/ai/analyze', async (req, res) => {
-    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt : '';
-    if (!prompt.trim()) {
-      res.status(400).json({error: 'Prompt cannot be empty.'});
-      return;
-    }
-    try {
-      const apiKey = process.env.GEMINI_API_KEY || 'AIStudioAutoConfiguredKey';
-      const ai = new GoogleGenAI({apiKey});
-      const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents: prompt,
-      });
-      res.json({text: response.text || 'No response returned from Gemini.'});
-    } catch (err: any) {
-      res.status(502).json({error: err?.message || String(err)});
-    }
+  const aiAnalyzeRateLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: opts?.aiRateLimitMax ?? 15,
+    keyPrefix: 'ai-analyze',
   });
+
+  app.use('/api/ai', (req, res, next) => {
+    const originHeader = req.get('origin')?.trim();
+    const allowedOrigins = getAllowedAgentOrigins();
+    if (originHeader && allowedOrigins.has(originHeader)) {
+      res.setHeader('Access-Control-Allow-Origin', originHeader);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Authorization, Content-Type, X-Requested-With'
+      );
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    }
+    next();
+  });
+
+  app.post(
+    '/api/ai/analyze',
+    (req, res, next) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const originCheck = validateSessionOrigin(req);
+      if (!originCheck.ok) {
+        res.status(403).json({error: originCheck.reason, code: 'FORBIDDEN_ORIGIN'});
+        return;
+      }
+      next();
+    },
+    requireAgentAuth,
+    aiAnalyzeRateLimiter,
+    async (req, res) => {
+      const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt : '';
+      if (!prompt.trim()) {
+        res.status(400).json({error: 'Prompt cannot be empty.'});
+        return;
+      }
+      if (prompt.length > 16_000) {
+        res.status(400).json({error: 'Prompt too large (max 16,000 characters).'});
+        return;
+      }
+      try {
+        if (opts?.aiAnalyzeRunner) {
+          const text = await opts.aiAnalyzeRunner(prompt);
+          res.json({text: text || 'No response returned from Gemini.'});
+          return;
+        }
+        const apiKey = process.env.GEMINI_API_KEY?.trim();
+        if (!apiKey || apiKey === 'AIStudioAutoConfiguredKey') {
+          res.status(503).json({
+            error: 'GEMINI_API_KEY is not configured in the server environment (check Settings > Secrets).',
+            code: 'GEMINI_NOT_CONFIGURED',
+          });
+          return;
+        }
+        const ai = new GoogleGenAI({apiKey});
+        const modelsToTry = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+        let lastErr: unknown = null;
+        for (const model of modelsToTry) {
+          try {
+            const response = await ai.models.generateContent({
+              model,
+              contents: prompt,
+            });
+            res.json({
+              text: response.text || 'No response returned from Gemini.',
+              model,
+            });
+            return;
+          } catch (err) {
+            lastErr = err;
+          }
+        }
+        throw lastErr;
+      } catch (err: unknown) {
+        const msg = redactSecrets(err instanceof Error ? err.message : String(err));
+        res.status(502).json({error: msg});
+      }
+    }
+  );
 
   app.post('/api/agent/chat', async (req, res) => {
     const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt : '';

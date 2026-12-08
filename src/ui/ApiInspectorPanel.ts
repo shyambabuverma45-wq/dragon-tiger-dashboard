@@ -13,6 +13,31 @@ export interface ApiInspectorController {
   destroy(): void;
 }
 
+function normalizeApiBase(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().replace(/\/+$/, '');
+}
+
+const RAW_API_BASE = normalizeApiBase(
+  typeof import.meta !== 'undefined' && import.meta.env
+    ? import.meta.env.VITE_AGENT_API_BASE
+    : ''
+);
+
+function apiUrl(routePath: string): string {
+  if (/^https?:\/\//i.test(routePath)) return routePath;
+  return `${RAW_API_BASE}${routePath}`;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export function createApiInspectorPanel(): ApiInspectorController {
   let containerEl: HTMLElement | null = null;
   let activeSubTab: 'stealth' | 'stream' | 'tokens' | 'ai' = 'stealth';
@@ -30,8 +55,36 @@ export function createApiInspectorPanel(): ApiInspectorController {
   let scanResult: any = null;
   let scanLoading = false;
   let jwtTokenInput = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2lkIjoiY2FzaW5vX2FkbWluXzk5Iiwicm9sZSI6InN1cGVyX3ZpZXdlciJ9.signature_verify';
+  let aiPromptValue = 'Analyze the intercepted JSON payload structure and suggest how to optimize stealth headers to avoid rate-limiting.';
   let aiResponse = '';
   let aiLoading = false;
+  let sessionToken: string | null = null;
+
+  async function ensureSessionToken(): Promise<string> {
+    if (sessionToken) return sessionToken;
+    const res = await fetch(apiUrl('/api/agent/session'), {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'X-Requested-With': 'dt-agent-spa',
+      },
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      throw new Error(`Agent backend offline (HTTP ${res.status}).`);
+    }
+    const payload = (await res.json().catch(() => ({}))) as {
+      token?: string;
+      error?: string;
+    };
+    if (!res.ok || !payload.token) {
+      throw new Error(
+        payload.error || 'Please sign in as Master Admin in Setup Center to use Gemini Payload Analyzer.'
+      );
+    }
+    sessionToken = payload.token;
+    return sessionToken;
+  }
 
   const render = () => {
     if (!containerEl) return;
@@ -239,13 +292,13 @@ export function createApiInspectorPanel(): ApiInspectorController {
           <div class="max-w-4xl mx-auto space-y-6">
             <div>
               <h2 class="text-xl font-bold text-white">Gemini Payload Analyzer</h2>
-              <p class="text-slate-400 text-sm">Send payloads to Gemini for deep intelligence & security audit.</p>
+              <p class="text-slate-400 text-sm">Send payloads to Gemini for deep intelligence & security audit (Master Admin login + rate limit protected).</p>
             </div>
 
             <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
               <div>
                 <label class="block text-sm font-medium text-slate-300 mb-2">Prompt / Analysis Query</label>
-                <textarea id="ai-prompt" rows="3" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-4 text-sm text-white focus:outline-none focus:border-indigo-500 font-mono">Analyze the intercepted JSON payload structure and suggest how to optimize stealth headers to avoid rate-limiting.</textarea>
+                <textarea id="ai-prompt" rows="3" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-4 text-sm text-white focus:outline-none focus:border-indigo-500 font-mono">${escapeHtml(aiPromptValue)}</textarea>
               </div>
               <button type="button" id="ask-ai-btn" class="bg-indigo-600 hover:bg-indigo-500 text-white font-medium px-6 py-3 rounded-xl text-sm transition shadow-lg shadow-indigo-600/20 flex items-center space-x-2">
                 ${aiLoading ? '<div class="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>' : '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>'}
@@ -255,7 +308,7 @@ export function createApiInspectorPanel(): ApiInspectorController {
               ${aiResponse ? `
                 <div class="mt-6 bg-slate-950 border border-slate-800 rounded-xl p-6 space-y-3">
                   <div class="text-xs font-bold text-indigo-400 uppercase tracking-wider">Gemini Intelligence Report</div>
-                  <div class="text-sm text-slate-200 leading-relaxed whitespace-pre-line">${aiResponse}</div>
+                  <div class="text-sm text-slate-200 leading-relaxed whitespace-pre-line">${escapeHtml(aiResponse)}</div>
                 </div>
               ` : ''}
             </div>
@@ -420,21 +473,44 @@ export function createApiInspectorPanel(): ApiInspectorController {
     // Ask AI
     const askAiBtn = containerEl.querySelector('#ask-ai-btn');
     const aiPromptInput = containerEl.querySelector('#ai-prompt') as HTMLTextAreaElement;
+    if (aiPromptInput) {
+      aiPromptInput.addEventListener('input', () => {
+        aiPromptValue = aiPromptInput.value;
+      });
+    }
     if (askAiBtn && aiPromptInput) {
       askAiBtn.addEventListener('click', async () => {
         const promptText = aiPromptInput.value;
+        aiPromptValue = promptText;
         aiLoading = true;
         render();
 
         try {
-          const res = await fetch('/api/ai/analyze', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ prompt: promptText })
-          });
-          const data = await res.json();
+          let token = await ensureSessionToken();
+          const sendAnalyze = (bearer: string) =>
+            fetch(apiUrl('/api/ai/analyze'), {
+              method: 'POST',
+              credentials: 'include',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${bearer}`,
+                'X-Requested-With': 'dt-agent-spa',
+              },
+              body: JSON.stringify({prompt: promptText}),
+            });
+
+          let res = await sendAnalyze(token);
+          if (res.status === 401) {
+            sessionToken = null;
+            token = await ensureSessionToken();
+            res = await sendAnalyze(token);
+          }
+          const data = (await res.json().catch(() => ({}))) as {
+            text?: string;
+            error?: string;
+          };
           if (!res.ok) {
-            throw new Error(data.error || 'Server error during AI analysis');
+            throw new Error(data.error || `Server error during AI analysis (HTTP ${res.status})`);
           }
           aiResponse = data.text || 'No response returned from Gemini.';
         } catch (err: any) {

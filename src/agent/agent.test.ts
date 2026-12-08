@@ -1143,6 +1143,87 @@ test('Background task preserves completed tools on summary 503 failure and retry
   }
 });
 
+test('POST /api/ai/analyze requires Master Admin login (401/403), blocks cross-site origin, and enforces rate limit (429)', async () => {
+  const root = createTempWorkspace();
+  let calls = 0;
+  const {app, setup} = createAgentExpressApp({
+    workspaceRoot: root,
+    aiRateLimitMax: 2,
+    aiAnalyzeRunner: async (prompt) => {
+      calls += 1;
+      return `Analyzed(${calls}): ${prompt.slice(0, 20)}`;
+    },
+  });
+  dbsToClose.push(setup.db);
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  try {
+    const base = `http://127.0.0.1:${(server.address() as {port: number}).port}`;
 
+    // 1. Unauthenticated request -> 401 AUTH_INVALID (never invokes AI runner)
+    const unauthRes = await fetch(`${base}/api/ai/analyze`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({prompt: 'Say hello'}),
+    });
+    assert.equal(unauthRes.status, 401);
+    const unauthJson = (await unauthRes.json()) as {code?: string};
+    assert.equal(unauthJson.code, 'AUTH_INVALID');
+    assert.equal(calls, 0);
 
+    // 2. Cross-site origin -> 403 FORBIDDEN_ORIGIN
+    const admin = await loginMasterAdmin(base);
+    const sessRes = await fetch(`${base}/api/agent/session`, {
+      method: 'POST',
+      headers: {Cookie: admin.cookie},
+    });
+    assert.equal(sessRes.status, 200);
+    const {token} = (await sessRes.json()) as {token: string};
 
+    const crossSiteRes = await fetch(`${base}/api/ai/analyze`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        Cookie: admin.cookie,
+        Origin: 'https://evil.example',
+        'Sec-Fetch-Site': 'cross-site',
+      },
+      body: JSON.stringify({prompt: 'Say hello'}),
+    });
+    assert.equal(crossSiteRes.status, 403);
+    assert.equal(calls, 0);
+
+    // 3. Authenticated Master Admin calls succeed up to aiRateLimitMax (2), then 429
+    for (let i = 1; i <= 2; i++) {
+      const okRes = await fetch(`${base}/api/ai/analyze`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          Cookie: admin.cookie,
+        },
+        body: JSON.stringify({prompt: `Payload check #${i}`}),
+      });
+      assert.equal(okRes.status, 200);
+      const okJson = (await okRes.json()) as {text?: string};
+      assert.match(okJson.text || '', new RegExp(`Analyzed\\(${i}\\)`));
+    }
+    assert.equal(calls, 2);
+
+    const limitedRes = await fetch(`${base}/api/ai/analyze`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        Cookie: admin.cookie,
+      },
+      body: JSON.stringify({prompt: 'Payload check #3'}),
+    });
+    assert.equal(limitedRes.status, 429);
+    assert.ok(limitedRes.headers.get('retry-after'));
+    assert.equal(calls, 2);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
