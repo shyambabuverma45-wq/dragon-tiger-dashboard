@@ -29,13 +29,14 @@ import {createSetupCenterPanel, type SetupCenterController} from './SetupCenterP
 import {createRtpReportPanel, type RtpReportPanelController} from './RtpReportPanel.ts';
 import {createAutopilotCard, type AutopilotCardController} from './AutopilotCard.ts';
 import {createSupervisorCard, type SupervisorCardController} from './SupervisorCard.ts';
+import {createApiInspectorPanel, type ApiInspectorController} from './ApiInspectorPanel.ts';
 
 export interface DashboardCallbacks {
   onEnterSimulator: () => void;
   onEnterXR?: () => void;
 }
 
-type TabId = 'setup' | 'settings' | 'audit' | 'history' | 'rtp' | 'live' | 'learn' | 'agent' | 'health';
+type TabId = 'setup' | 'settings' | 'audit' | 'history' | 'rtp' | 'live' | 'learn' | 'agent' | 'health' | 'inspector';
 
 export class DashboardView {
   private root: HTMLElement;
@@ -67,6 +68,7 @@ export class DashboardView {
   private autopilot!: AutopilotCardController;
   private supervisorCard!: SupervisorCardController;
   private pwaController!: PwaController;
+  private inspectorPanel!: ApiInspectorController;
 
   private tabBtns = new Map<TabId, HTMLButtonElement>();
   private tabPanels = new Map<TabId, HTMLElement>();
@@ -129,6 +131,7 @@ export class DashboardView {
               <button type="button" class="tab-btn" role="tab" data-tab-btn="learn">Learn</button>
               <button type="button" class="tab-btn" role="tab" data-tab-btn="agent">AI Agent</button>
               <button type="button" class="tab-btn" role="tab" data-tab-btn="health">System Health</button>
+              <button type="button" class="tab-btn" role="tab" data-tab-btn="inspector">API Inspector</button>
             </nav>
             <section class="panel-card hidden" role="tabpanel" data-tab-panel="setup"></section>
             <section class="panel-card hidden" role="tabpanel" data-tab-panel="settings"></section>
@@ -139,6 +142,7 @@ export class DashboardView {
             <section class="panel-card hidden" role="tabpanel" data-tab-panel="learn"></section>
             <section class="panel-card hidden" role="tabpanel" data-tab-panel="agent"></section>
             <section class="panel-card hidden" role="tabpanel" data-tab-panel="health"></section>
+            <section class="panel-card hidden" role="tabpanel" data-tab-panel="inspector"></section>
           </div>
         </main>
         <footer class="dash-footer">
@@ -221,7 +225,7 @@ export class DashboardView {
     this.cardReveal = createCardReveal(m('cardReveal'));
     this.sideBetPanel = createSideBetPanel(m('sideBetPanel'), this.engine);
 
-    const tabs: TabId[] = ['setup', 'settings', 'audit', 'history', 'rtp', 'live', 'learn', 'agent', 'health'];
+    const tabs: TabId[] = ['setup', 'settings', 'audit', 'history', 'rtp', 'live', 'learn', 'agent', 'health', 'inspector'];
     for (let i = 0; i < tabs.length; i++) {
       const id = tabs[i];
       const btn = this.root.querySelector<HTMLButtonElement>(`[data-tab-btn="${id}"]`)!;
@@ -263,6 +267,8 @@ export class DashboardView {
       this.chartPanel.triggerFastForward();
     });
     this.healthPanel = createHealthDashboard(this.tabPanels.get('health')!);
+    this.inspectorPanel = createApiInspectorPanel();
+    this.inspectorPanel.mount(this.tabPanels.get('inspector')!);
 
     this.floatingAiBtn = this.root.querySelector<HTMLButtonElement>('[data-ref="floatingAiBtn"]')!;
     this.floatingAiDot = this.root.querySelector<HTMLElement>('[data-ref="floatingAiDot"]')!;

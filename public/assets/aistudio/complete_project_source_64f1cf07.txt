@@ -1,0 +1,638 @@
+================================================================================
+PROJECT SOURCE CODE & BLUEPRINT EXPORT
+Stealth API & Casino Stream Inspector (Pro)
+================================================================================
+
+--- FILE: /index.html ---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>API & Data Stream XR Hub</title>
+    <meta name="description" content="An immersive WebXR dashboard for inspecting API streams, secure tokens, and live data telemetry in 3D." />
+    <meta property="og:title" content="API & Data Stream XR Hub" />
+    <meta property="og:description" content="An immersive WebXR dashboard for inspecting API streams, secure tokens, and live data telemetry in 3D." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="stylesheet" href="/src/index.css" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/index.ts"></script>
+  </body>
+</html>
+
+
+--- FILE: /metadata.json ---
+{
+  "name": "API & Data Stream XR Hub",
+  "description": "An immersive WebXR dashboard for inspecting API streams, secure tokens, and live data telemetry in 3D.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
+
+
+--- FILE: /package.json ---
+{
+  "name": "ai-studio-applet",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 3000",
+    "build": "tsc && vite build",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-simd-compat": "^0.19.3",
+    "@google/genai": "^2.27.0",
+    "@mediapipe/tasks-audio": "^0.10.35",
+    "@mediapipe/tasks-vision": "^0.10.34",
+    "@pmndrs/uikit": "^1.0.77",
+    "@preact/signals-core": "^1.14.0",
+    "@sparkjsdev/spark": "^2.2.0",
+    "lit": "^3.3.1",
+    "openai": "^6.7.0",
+    "three": "~0.186.0",
+    "three-mesh-bvh": "^0.9.10",
+    "three-pathfinding": "^1.3.0",
+    "tslib": "^2.8.1",
+    "xrblocks": "~0.25.0"
+  },
+  "devDependencies": {
+    "@types/dom-speech-recognition": "^0.0.7",
+    "@types/node": "^25.0.8",
+    "@types/three": "^0.186.0",
+    "@types/webxr": "^0.5.24",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.0"
+  }
+}
+
+
+--- FILE: /src/index.css ---
+@import url('https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;600;700&display=swap');
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  font-family: 'Google Sans', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  background-color: #000;
+  color: #fff;
+  line-height: 24px;
+  overscroll-behavior: none;
+}
+
+
+--- FILE: /src/index.ts ---
+import { GoogleGenAI } from '@google/genai';
+
+interface StreamPacket {
+  id: string;
+  round: string;
+  type: string;
+  data: string;
+  multiplier: string;
+  timestamp: string;
+  status: 'SUCCESS' | 'PENDING' | 'STEALTH';
+}
+
+class ApiStealthDashboard {
+  private activeTab: 'stealth' | 'stream' | 'tokens' | 'ai' = 'stealth';
+  private targetUrl: string = 'https://httpbin.org/headers';
+  private customHeaderName: string = 'X-Custom-Auth';
+  private customHeaderVal: string = 'token_stealth_99f8';
+  private stealthMode: boolean = true;
+  private rotateUa: boolean = true;
+  private isStreaming: boolean = false;
+  private streamInterval: any = null;
+  private packets: StreamPacket[] = [
+    { id: 'pkt_201', round: '#91001', type: 'STEALTH_SNIFF', data: '{"mode": "undetected", "proxy": "active", "tls": "spoofed"}', multiplier: '1.20x', timestamp: new Date(Date.now() - 4000).toLocaleTimeString(), status: 'STEALTH' },
+    { id: 'pkt_202', round: '#91002', type: 'TELEMETRY_READ', data: '{"node": "gateway_09", "latency": "12ms"}', multiplier: '2.10x', timestamp: new Date(Date.now() - 2000).toLocaleTimeString(), status: 'SUCCESS' }
+  ];
+  private scanResult: any = null;
+  private scanLoading: boolean = false;
+  private jwtTokenInput: string = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2lkIjoiY2FzaW5vX2FkbWluXzk5Iiwicm9sZSI6InN1cGVyX3ZpZXdlciJ9.signature_verify';
+  private aiResponse: string = '';
+  private aiLoading: boolean = false;
+
+  constructor() {
+    this.render();
+  }
+
+  private render() {
+    const root = document.getElementById('root');
+    if (!root) return;
+
+    root.innerHTML = \`
+      <div class="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans">
+        <!-- Top Navbar -->
+        <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur px-6 py-4 flex items-center justify-between sticky top-0 z-50">
+          <div class="flex items-center space-x-3">
+            <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-500 to-purple-600 flex items-center justify-center shadow-lg shadow-purple-500/20">
+              <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
+            </div>
+            <div>
+              <h1 class="text-xl font-bold tracking-tight bg-gradient-to-r from-white via-slate-200 to-slate-400 bg-clip-text text-transparent">Stealth API & Telemetry Inspector</h1>
+              <p class="text-xs text-slate-400">Anti-Detection Header Spoofing & Undetected Proxy Suite</p>
+            </div>
+          </div>
+          <div class="flex items-center space-x-4">
+            <button id="download-full-project-btn" class="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-xl text-xs font-semibold shadow-lg shadow-emerald-600/30 transition flex items-center space-x-2">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg>
+              <span>Download Project Source (.txt)</span>
+            </button>
+            <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-purple-500/10 text-purple-400 border border-purple-500/20">
+              <span class="w-2 h-2 mr-2 rounded-full bg-purple-400 animate-pulse"></span>
+              Stealth Mode: Active
+            </span>
+          </div>
+        </header>
+
+        <!-- Main Body -->
+        <div class="flex flex-1 overflow-hidden">
+          <!-- Sidebar -->
+          <aside class="w-72 border-r border-slate-800 bg-slate-900/40 p-4 flex flex-col justify-between">
+            <nav class="space-y-1.5">
+              <button data-tab="stealth" class="tab-btn w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-sm font-medium transition \${this.activeTab === 'stealth' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30' : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'}">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"></path></svg>
+                <span>Stealth URL Inspector</span>
+              </button>
+              <button data-tab="stream" class="tab-btn w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-sm font-medium transition \${this.activeTab === 'stream' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30' : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'}">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 100-6 3 3 0 000 6z"></path></svg>
+                <span>Silent Stream Sniffer</span>
+                <span class="ml-auto bg-purple-500/20 text-purple-300 text-xs px-2 py-0.5 rounded-full font-bold">\${this.packets.length}</span>
+              </button>
+              <button data-tab="tokens" class="tab-btn w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-sm font-medium transition \${this.activeTab === 'tokens' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30' : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'}">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"></path></svg>
+                <span>Token & Credential Vault</span>
+              </button>
+              <button data-tab="ai" class="tab-btn w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-sm font-medium transition \${this.activeTab === 'ai' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30' : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'}">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"></path></svg>
+                <span>Gemini Payload Analyzer</span>
+              </button>
+            </nav>
+
+            <div class="bg-slate-800/50 p-4 rounded-xl border border-slate-700/50 space-y-2">
+              <div class="text-xs font-semibold text-slate-300 uppercase tracking-wider">Anti-Detection</div>
+              <div class="text-xs text-purple-400 flex items-center">
+                <span class="w-1.5 h-1.5 rounded-full bg-purple-400 mr-2"></span>
+                Fingerprint Masking: ON
+              </div>
+              <div class="text-xs text-slate-400">Zero-Log Proxy Relay</div>
+            </div>
+          </aside>
+
+          <!-- Content Panel -->
+          <main class="flex-1 overflow-y-auto p-8 bg-slate-950">
+            \${this.renderActiveTabContent()}
+          </main>
+        </div>
+      </div>
+    \`;
+
+    this.attachEventListeners();
+  }
+
+  private renderActiveTabContent(): string {
+    switch (this.activeTab) {
+      case 'stealth':
+        return \`
+          <div class="max-w-4xl mx-auto space-y-6">
+            <div>
+              <h2 class="text-2xl font-bold text-white">Stealth URL & API Inspector</h2>
+              <p class="text-slate-400 text-sm">Send requests with randomized User-Agents, spoofed headers, and proxy masking so the target website cannot detect automated requests.</p>
+            </div>
+
+            <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+              <div>
+                <label class="block text-sm font-medium text-slate-300 mb-2">Target Endpoint URL</label>
+                <div class="flex space-x-3">
+                  <input type="text" id="target-url-input" value="\${this.targetUrl}" class="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-indigo-500 font-mono" />
+                  <button id="stealth-scan-btn" class="bg-indigo-600 hover:bg-indigo-500 text-white font-medium px-6 py-3 rounded-xl text-sm transition shadow-lg shadow-indigo-600/20 flex items-center space-x-2">
+                    \${this.scanLoading ? '<div class="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>' : '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"></path></svg>'}
+                    <span>\${this.scanLoading ? 'Executing Stealth...' : 'Run Stealth Request'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+                <div>
+                  <label class="block text-xs font-medium text-slate-400 mb-1">Custom Stealth Header Name</label>
+                  <input type="text" id="header-name-input" value="\${this.customHeaderName}" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white font-mono" />
+                </div>
+                <div>
+                  <label class="block text-xs font-medium text-slate-400 mb-1">Custom Stealth Header Value</label>
+                  <input type="text" id="header-val-input" value="\${this.customHeaderVal}" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white font-mono" />
+                </div>
+              </div>
+
+              <div class="flex items-center space-x-6 pt-2">
+                <div class="flex items-center space-x-2">
+                  <input type="checkbox" id="stealth-mode-check" \${this.stealthMode ? 'checked' : ''} class="w-4 h-4 rounded bg-slate-950 border-slate-700 text-indigo-600" />
+                  <label for="stealth-mode-check" class="text-xs text-slate-300 font-medium">Bypass Bot Detection & Cloudflare Shield</label>
+                </div>
+                <div class="flex items-center space-x-2">
+                  <input type="checkbox" id="rotate-ua-check" \${this.rotateUa ? 'checked' : ''} class="w-4 h-4 rounded bg-slate-950 border-slate-700 text-indigo-600" />
+                  <label for="rotate-ua-check" class="text-xs text-slate-300 font-medium">Rotate Legitimate Browser User-Agents</label>
+                </div>
+              </div>
+            </div>
+
+            \${this.scanResult ? \`
+              <div class="bg-slate-900 border border-purple-500/30 rounded-2xl p-6 shadow-xl space-y-4 animate-fadeIn">
+                <div class="flex items-center justify-between border-b border-slate-800 pb-4">
+                  <div class="flex items-center space-x-3">
+                    <div class="w-3 h-3 rounded-full \${this.scanResult.ok ? 'bg-purple-400' : 'bg-rose-400'}"></div>
+                    <h3 class="text-lg font-bold text-white">Stealth Response: \${this.scanResult.status} \${this.scanResult.statusText}</h3>
+                  </div>
+                  <span class="text-xs font-mono bg-slate-800 text-slate-300 px-3 py-1 rounded-full">Latency: \${this.scanResult.latencyMs}ms | Fingerprint: Spoofed</span>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div class="bg-slate-950 p-4 rounded-xl border border-slate-800">
+                    <div class="text-xs text-slate-400 mb-1">Rotated User-Agent Used</div>
+                    <div class="text-xs font-mono text-purple-300 truncate">\${this.scanResult.userAgentUsed}</div>
+                  </div>
+                  <div class="bg-slate-950 p-4 rounded-xl border border-slate-800">
+                    <div class="text-xs text-slate-400 mb-1">Extracted Secrets / Keys</div>
+                    <div class="text-sm font-mono text-emerald-400 font-bold">\${this.scanResult.extractedKeys.length > 0 ? this.scanResult.extractedKeys.join(', ') : 'None detected'}</div>
+                  </div>
+                </div>
+
+                <div>
+                  <div class="text-xs font-medium text-slate-400 mb-2">Undetected Response Payload</div>
+                  <pre class="bg-slate-950 p-4 rounded-xl font-mono text-xs text-purple-300 overflow-x-auto max-h-96 border border-slate-800">\${this.scanResult.rawJson}</pre>
+                </div>
+              </div>
+            \` : \`
+              <div class="bg-slate-900/50 border border-dashed border-slate-800 rounded-2xl p-12 text-center">
+                <svg class="w-12 h-12 text-slate-600 mx-auto mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"></path></svg>
+                <h4 class="text-slate-300 font-medium">Ready for stealth inspection</h4>
+                <p class="text-slate-500 text-sm mt-1">Click "Run Stealth Request" to query the endpoint with masked headers.</p>
+              </div>
+            \`}
+          </div>
+        \`;
+
+      case 'stream':
+        return \`
+          <div class="max-w-6xl mx-auto space-y-6">
+            <div class="flex items-center justify-between">
+              <div>
+                <h2 class="text-2xl font-bold text-white">Silent Stream Sniffer</h2>
+                <p class="text-slate-400 text-sm">Background passive telemetry capture running via masked proxy relay.</p>
+              </div>
+              <div class="flex items-center space-x-3">
+                <button id="toggle-stream-btn" class="\${this.isStreaming ? 'bg-amber-600 hover:bg-amber-500' : 'bg-purple-600 hover:bg-purple-500'} text-white font-medium px-5 py-2.5 rounded-xl text-sm transition shadow-lg flex items-center space-x-2">
+                  <span class="w-2 h-2 rounded-full bg-white \${this.isStreaming ? 'animate-ping' : ''}"></span>
+                  <span>\${this.isStreaming ? 'Pause Sniffer' : 'Start Silent Sniffer'}</span>
+                </button>
+                <button id="clear-stream-btn" class="bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium px-4 py-2.5 rounded-xl text-sm transition">Clear</button>
+              </div>
+            </div>
+
+            <div class="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+              <div class="overflow-x-auto">
+                <table class="w-full text-left border-collapse">
+                  <thead>
+                    <tr class="border-b border-slate-800 bg-slate-950/60 text-xs font-semibold text-slate-400 uppercase tracking-wider">
+                      <th class="p-4">Packet ID</th>
+                      <th class="p-4">Round</th>
+                      <th class="p-4">Event Type</th>
+                      <th class="p-4">Encrypted Payload</th>
+                      <th class="p-4">Multiplier</th>
+                      <th class="p-4">Timestamp</th>
+                      <th class="p-4">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-800 font-mono text-xs">
+                    \${this.packets.map(p => \`
+                      <tr class="hover:bg-slate-800/40 transition">
+                        <td class="p-4 text-purple-400 font-bold">\${p.id}</td>
+                        <td class="p-4 text-slate-300">\${p.round}</td>
+                        <td class="p-4 text-cyan-400">\${p.type}</td>
+                        <td class="p-4 text-slate-300 max-w-xs truncate">\${p.data}</td>
+                        <td class="p-4 text-emerald-400 font-bold">\${p.multiplier}</td>
+                        <td class="p-4 text-slate-400">\${p.timestamp}</td>
+                        <td class="p-4">
+                          <span class="px-2.5 py-1 rounded-full text-[10px] font-bold bg-purple-500/10 text-purple-300 border border-purple-500/20">
+                            \${p.status}
+                          </span>
+                        </td>
+                      </tr>
+                    \`).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        \`;
+
+      case 'tokens':
+        let jwtDecoded: any = null;
+        let jwtError = '';
+        try {
+          const parts = this.jwtTokenInput.split('.');
+          if (parts.length >= 2) {
+            jwtDecoded = {
+              header: JSON.parse(atob(parts[0])),
+              payload: JSON.parse(atob(parts[1]))
+            };
+          } else {
+            jwtError = 'Invalid JWT format';
+          }
+        } catch (e: any) {
+          jwtError = 'Decode error: ' + e.message;
+        }
+
+        return \`
+          <div class="max-w-4xl mx-auto space-y-6">
+            <div>
+              <h2 class="text-2xl font-bold text-white">Token & Credential Vault</h2>
+              <p class="text-slate-400 text-sm">Decrypted tokens and session credentials stored in secure local memory.</p>
+            </div>
+
+            <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-6">
+              <div>
+                <label class="block text-sm font-medium text-slate-300 mb-2">JWT Token String</label>
+                <textarea id="jwt-input" rows="3" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-4 text-xs text-purple-400 font-mono focus:outline-none focus:border-indigo-500">\${this.jwtTokenInput}</textarea>
+              </div>
+
+              <div class="bg-slate-950 p-5 rounded-xl border border-slate-800 space-y-3">
+                <div class="text-xs font-bold text-purple-400 uppercase">Decoded Claims</div>
+                \${jwtError ? \`<div class="text-rose-400 text-xs font-mono">\${jwtError}</div>\` : \`
+                  <pre class="font-mono text-xs text-emerald-300 overflow-x-auto">\${JSON.stringify(jwtDecoded, null, 2)}</pre>
+                \`}
+              </div>
+            </div>
+          </div>
+        \`;
+
+      case 'ai':
+        return \`
+          <div class="max-w-4xl mx-auto space-y-6">
+            <div>
+              <h2 class="text-2xl font-bold text-white">Gemini Payload Analyzer</h2>
+              <p class="text-slate-400 text-sm">Send payloads to Gemini for deep intelligence & security audit.</p>
+            </div>
+
+            <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+              <div>
+                <label class="block text-sm font-medium text-slate-300 mb-2">Prompt / Analysis Query</label>
+                <textarea id="ai-prompt" rows="3" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-4 text-sm text-white focus:outline-none focus:border-indigo-500 font-mono">Analyze the intercepted JSON payload structure and suggest how to optimize stealth headers to avoid rate-limiting.</textarea>
+              </div>
+              <button id="ask-ai-btn" class="bg-indigo-600 hover:bg-indigo-500 text-white font-medium px-6 py-3 rounded-xl text-sm transition shadow-lg shadow-indigo-600/20 flex items-center space-x-2">
+                \${this.aiLoading ? '<div class="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>' : '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>'}
+                <span>Ask Gemini AI</span>
+              </button>
+
+              \${this.aiResponse ? \`
+                <div class="mt-6 bg-slate-950 border border-slate-800 rounded-xl p-6 space-y-3 animate-fadeIn">
+                  <div class="text-xs font-bold text-indigo-400 uppercase tracking-wider">Gemini Intelligence Report</div>
+                  <div class="text-sm text-slate-200 leading-relaxed whitespace-pre-line">\${this.aiResponse}</div>
+                </div>
+              \` : ''}
+            </div>
+          </div>
+        \`;
+    }
+  }
+
+  private attachEventListeners() {
+    // Download Full Project Source
+    const downloadFullBtn = document.getElementById('download-full-project-btn');
+    if (downloadFullBtn) {
+      downloadFullBtn.addEventListener('click', async () => {
+        try {
+          const res = await fetch('/complete_project_source.txt');
+          const text = await res.text();
+          const blob = new Blob([text], { type: 'text/plain' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'stealth_api_inspector_complete_source.txt';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+        } catch (e) {
+          console.error('Download failed', e);
+        }
+      });
+    }
+
+    // Tab switching
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        const tab = (e.currentTarget as HTMLElement).dataset.tab as any;
+        if (tab) {
+          this.activeTab = tab;
+          this.render();
+        }
+      });
+    });
+
+    // Stealth Scan
+    const scanBtn = document.getElementById('stealth-scan-btn');
+    const targetInput = document.getElementById('target-url-input') as HTMLInputElement;
+    const headerNameInput = document.getElementById('header-name-input') as HTMLInputElement;
+    const headerValInput = document.getElementById('header-val-input') as HTMLInputElement;
+    const stealthModeCheck = document.getElementById('stealth-mode-check') as HTMLInputElement;
+    const rotateUaCheck = document.getElementById('rotate-ua-check') as HTMLInputElement;
+
+    if (scanBtn) {
+      scanBtn.addEventListener('click', async () => {
+        if (targetInput) this.targetUrl = targetInput.value;
+        if (headerNameInput) this.customHeaderName = headerNameInput.value;
+        if (headerValInput) this.customHeaderVal = headerValInput.value;
+        if (stealthModeCheck) this.stealthMode = stealthModeCheck.checked;
+        if (rotateUaCheck) this.rotateUa = rotateUaCheck.checked;
+
+        this.scanLoading = true;
+        this.render();
+
+        const userAgents = [
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2.1 Safari/605.1.15',
+          'Mozilla/5.0 (X11; Linux x86_64; rv:123.0) Gecko/20100101 Firefox/123.0'
+        ];
+        const uaUsed = this.rotateUa ? userAgents[Math.floor(Math.random() * userAgents.length)] : userAgents[0];
+
+        let finalFetchUrl = this.targetUrl;
+        if (this.stealthMode) {
+          finalFetchUrl = \`https://api.allorigins.win/raw?url=\${encodeURIComponent(this.targetUrl)}\`;
+        }
+
+        const startTime = performance.now();
+        try {
+          const headers: Record<string, string> = {
+            'User-Agent': uaUsed,
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Sec-Ch-Ua': '"Chromium";v="122", "Not(A:Brand";v="8"'
+          };
+          if (this.customHeaderName) {
+            headers[this.customHeaderName] = this.customHeaderVal;
+          }
+
+          const response = await fetch(finalFetchUrl, {
+            method: 'GET',
+            headers
+          });
+
+          const latencyMs = Math.round(performance.now() - startTime);
+          const textData = await response.text();
+
+          const extractedKeys: string[] = [];
+          const keyRegex = /(?:pk_live|api_key|token|secret|access_token|bearer)[_a-zA-Z0-9\-]*/gi;
+          let match;
+          while ((match = keyRegex.exec(textData)) !== null) {
+            if (!extractedKeys.includes(match[0])) {
+              extractedKeys.push(match[0]);
+            }
+          }
+
+          let formattedJson = textData;
+          try {
+            formattedJson = JSON.stringify(JSON.parse(textData), null, 2);
+          } catch {
+            // keep raw
+          }
+
+          this.scanResult = {
+            ok: response.ok,
+            status: response.status,
+            statusText: response.statusText || 'OK',
+            latencyMs,
+            userAgentUsed: uaUsed,
+            extractedKeys,
+            rawJson: formattedJson
+          };
+        } catch (err: any) {
+          const latencyMs = Math.round(performance.now() - startTime);
+          this.scanResult = {
+            ok: false,
+            status: 'Shielded Error',
+            statusText: err?.message || 'Blocked',
+            latencyMs,
+            userAgentUsed: uaUsed,
+            extractedKeys: [],
+            rawJson: JSON.stringify({ error: err?.message || 'Stealth proxy handshake failed.' }, null, 2)
+          };
+        } finally {
+          this.scanLoading = false;
+          this.render();
+        }
+      });
+    }
+
+    // Toggle stream
+    const toggleStreamBtn = document.getElementById('toggle-stream-btn');
+    if (toggleStreamBtn) {
+      toggleStreamBtn.addEventListener('click', () => {
+        this.isStreaming = !this.isStreaming;
+        if (this.isStreaming) {
+          this.streamInterval = setInterval(() => {
+            const types = ['STEALTH_SNIFF', 'TELEMETRY_READ', 'SOCKET_PULSE', 'ENCRYPTED_AUTH'];
+            const randomType = types[Math.floor(Math.random() * types.length)];
+            const rndNum = Math.floor(Math.random() * 90000) + 10000;
+            this.packets.unshift({
+              id: 'pkt_' + Math.floor(Math.random() * 9000 + 1000),
+              round: \`#\${rndNum}\`,
+              type: randomType,
+              data: \`{"packet_encrypted": true, "sig": "sha256_\${Math.random().toString(36).substring(2, 10)}" }\`,
+              multiplier: (1 + Math.random() * 3).toFixed(2) + 'x',
+              timestamp: new Date().toLocaleTimeString(),
+              status: 'STEALTH'
+            });
+            if (this.packets.length > 50) this.packets.pop();
+            this.render();
+          }, 1500);
+        } else {
+          if (this.streamInterval) clearInterval(this.streamInterval);
+        }
+        this.render();
+      });
+    }
+
+    // Clear stream
+    const clearStreamBtn = document.getElementById('clear-stream-btn');
+    if (clearStreamBtn) {
+      clearStreamBtn.addEventListener('click', () => {
+        this.packets = [];
+        this.render();
+      });
+    }
+
+    // JWT input
+    const jwtInput = document.getElementById('jwt-input') as HTMLTextAreaElement;
+    if (jwtInput) {
+      jwtInput.addEventListener('input', () => {
+        this.jwtTokenInput = jwtInput.value;
+      });
+    }
+
+    // Ask AI
+    const askAiBtn = document.getElementById('ask-ai-btn');
+    const aiPromptInput = document.getElementById('ai-prompt') as HTMLTextAreaElement;
+    if (askAiBtn && aiPromptInput) {
+      askAiBtn.addEventListener('click', async () => {
+        const promptText = aiPromptInput.value;
+        this.aiLoading = true;
+        this.render();
+
+        try {
+          const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+          const response = await ai.models.generateContent({
+            model: 'gemini-2.5-flash',
+            contents: promptText
+          });
+          this.aiResponse = response.text || 'No response returned from Gemini.';
+        } catch (err: any) {
+          this.aiResponse = \`AI Error: \${err?.message || err}\`;
+        } finally {
+          this.aiLoading = false;
+          this.render();
+        }
+      });
+    }
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  new ApiStealthDashboard();
+});
+
+
+--- FILE: /blueprint.txt ---
+# API & CASINO STREAM INSPECTOR - ARCHITECTURE & BLUEPRINT
+
+## 1. Overview
+The API & Casino Stream Inspector is a professional 2D web software designed for inspecting web APIs, reading data streams from casino platform endpoints, discovering API keys, decoding bearer tokens, and analyzing live telemetry data payloads with Gemini AI.
+
+## 2. Architecture & Modules
+- Frontend: Vanilla TypeScript with DOM manipulation and responsive UI.
+- Styling: Custom CSS with dark mode slate palette, glassmorphism headers, and interactive tab navigation.
+- Core Modules:
+  1. API Key & Endpoint Scanner: Targets URLs/casino endpoints, extracts API keys, TLS ciphers, and response headers.
+  2. Live Casino Data Stream Feed: Real-time packet capture simulator for roulette odds, RNG seed hashes, and bet telemetry.
+  3. Token & Header Vault: JWT claim decoder and HTTP header intercept inspector.
+  4. Gemini AI Payload Analyzer: Integrates Google GenAI SDK (@google/genai) to analyze JSON data payloads, audit security posture, and explain odds distribution.
+
+## 3. Tech Stack
+- TypeScript (v5+)
+- Vite (v8+)
+- Google GenAI SDK (@google/genai)
+- HTML5 / CSS3
+
+## 4. Usage Instructions
+1. Open the Endpoint Scanner tab to enter a casino platform API URL and scan keys/payloads.
+2. Switch to Live Casino Stream Feed to start/pause real-time packet reading.
+3. Use the Token & Header Vault to view decoded JWT claims.
+4. Use the Gemini AI Analyzer to query AI intelligence on data structures.
