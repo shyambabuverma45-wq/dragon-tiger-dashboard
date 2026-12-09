@@ -63,6 +63,7 @@ export function createLiveBridgePanel(
       <div class="control-cluster">
         <input type="url" class="text-input" placeholder="https://game-site.example.com" aria-label="Game site origin" data-lb="originInput" />
         <button type="button" class="btn btn-accent" data-lb="lockOriginBtn">Lock Origin</button>
+        <button type="button" class="btn btn-tie" data-lb="openSiteBtn">Open Game Site (Linked Tab)</button>
         ${createSettingTooltip('Lock Origin', 'Only postMessage events from this exact http(s) origin are accepted. Wildcard * is always rejected.')}
       </div>
       <p class="panel-sub" data-lb="originStatus">
@@ -101,6 +102,7 @@ export function createLiveBridgePanel(
   const dryRunToggle = q<HTMLButtonElement>('dryRunToggle');
   const originInput = q<HTMLInputElement>('originInput');
   const lockOriginBtn = q<HTMLButtonElement>('lockOriginBtn');
+  const openSiteBtn = q<HTMLButtonElement>('openSiteBtn');
   const originStatus = q('originStatus');
   const importArea = q<HTMLTextAreaElement>('importArea');
   const importMsg = q('importMsg');
@@ -131,6 +133,21 @@ export function createLiveBridgePanel(
 
   lockOriginBtn.addEventListener('click', () => {
     lockOrigin();
+  });
+  openSiteBtn.addEventListener('click', () => {
+    if (!lockOrigin()) return;
+    const normalized = normalizeOrigin(originInput.value);
+    const opened = typeof window !== 'undefined' ? window.open(normalized, 'hbb_game_tab') : null;
+    if (opened) {
+      engine.setLiveWindow(opened);
+      engine.pingLiveBridge();
+      originStatus.textContent = `Opened ${normalized} in a linked tab and locked origin. Log in there to stream HBB data here.`;
+      originStatus.className = 'panel-sub text-green';
+    } else {
+      originStatus.textContent =
+        'Popup blocked by browser. Allow popups for this dashboard or use HBB -> Dashboard -> Open in new tab from the game site.';
+      originStatus.className = 'panel-sub text-red';
+    }
   });
   originInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {

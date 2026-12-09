@@ -650,7 +650,8 @@ export function createLiveSetupWizard(
     typeof window !== 'undefined' ? window.location.origin : ''
   );
   const browserKind = detectBrowserKind(
-    typeof navigator !== 'undefined' ? navigator.userAgent : ''
+    typeof navigator !== 'undefined' ? navigator.userAgent : '',
+    typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0
   );
   const guidance = getBrowserGuidance(browserKind);
 
@@ -715,6 +716,7 @@ export function createLiveSetupWizard(
               <a class="btn btn-outline wiz-touch-btn" data-wiz="downloadLink" href="#" download="hbb-my-site.user.js" aria-disabled="true" tabindex="-1"${inIframe ? ' target="_blank" rel="noopener noreferrer"' : ''}>Download script</a>
               <button type="button" class="btn btn-outline wiz-touch-btn" data-wiz="showScriptBtn" disabled>Show script</button>
               <button type="button" class="btn btn-accent wiz-touch-btn" data-wiz="markInstalledBtn">मैंने स्क्रिप्ट जोड़ ली ✅</button>
+              <button type="button" class="btn btn-tie wiz-touch-btn" data-wiz="openSiteBtn" disabled>गेम साइट खोलें (लिंक टैब)</button>
             </div>
             ${
               inIframe
@@ -760,7 +762,10 @@ export function createLiveSetupWizard(
           <div class="wiz-step-body">
             <div class="setup-inline-bar">
               <p class="wiz-summary" data-wiz="stepSummary3">अपनी साइट खोलकर लॉग इन करो, HBB पैनल दिखेगा।</p>
-              <button type="button" class="btn btn-accent btn-xs" data-wiz="checkConnBtn">लाइव कनेक्शन जाँचें</button>
+              <div class="control-cluster">
+                <button type="button" class="btn btn-tie btn-xs" data-wiz="openSiteStep3Btn" disabled>गेम साइट खोलें (लिंक टैब)</button>
+                <button type="button" class="btn btn-accent btn-xs" data-wiz="checkConnBtn">लाइव कनेक्शन जाँचें</button>
+              </div>
             </div>
             <p class="wiz-next-action" data-wiz="stepNext3"></p>
             <div class="wiz-diag-grid" data-wiz="connDiagBox"></div>
@@ -874,6 +879,7 @@ export function createLiveSetupWizard(
   const downloadLink = q<HTMLAnchorElement>('downloadLink');
   const showScriptBtn = q<HTMLButtonElement>('showScriptBtn');
   const markInstalledBtn = q<HTMLButtonElement>('markInstalledBtn');
+  const openSiteBtn = q<HTMLButtonElement>('openSiteBtn');
   const scriptDrawer = q('scriptDrawer');
   const selectAllBtn = q<HTMLButtonElement>('selectAllBtn');
   const copyScriptBtn = q<HTMLButtonElement>('copyScriptBtn');
@@ -882,6 +888,7 @@ export function createLiveSetupWizard(
   const bookmarkletInput = q<HTMLInputElement>('bookmarkletInput');
   const step2Msg = q('step2Msg');
 
+  const openSiteStep3Btn = q<HTMLButtonElement>('openSiteStep3Btn');
   const checkConnBtn = q<HTMLButtonElement>('checkConnBtn');
   const connDiagBox = q('connDiagBox');
   const connDiagMsg = q('connDiagMsg');
@@ -920,6 +927,8 @@ export function createLiveSetupWizard(
     const validAdmin = getCurrentAdminOrigin();
     installBtn.disabled = !valid;
     showScriptBtn.disabled = !valid;
+    openSiteBtn.disabled = !valid;
+    openSiteStep3Btn.disabled = !valid;
     if (valid) {
       const originBase = typeof window !== 'undefined' ? window.location.origin : '';
       downloadLink.href = buildInstallEndpoint(originBase, valid, true, opts.apiBase, validAdmin);
@@ -1307,8 +1316,40 @@ export function createLiveSetupWizard(
 
   markInstalledBtn.addEventListener('click', () => {
     persisted = saveWizardState({acknowledgedSteps: {step2Installed: true}});
-    showBox(step2Msg, 'चरण 2 पूरा चिह्नित हो गया। अब गेम साइट खोलकर लॉग इन करें।');
+    showBox(step2Msg, 'चरण 2 पूरा चिह्नित हो गया। अब नीचे "गेम साइट खोलें (लिंक टैब)" दबाकर लॉग इन करें।');
     if (lastSnap) renderEvaluation(lastSnap, latestDryRunGuard);
+  });
+
+  const openLinkedGameSite = (feedbackBox: HTMLElement) => {
+    const valid = getValidSiteOrigin(siteInput.value || persisted.siteOrigin);
+    if (!valid) {
+      showBox(feedbackBox, getSiteValidationError(siteInput.value), true);
+      return;
+    }
+    lockSiteOrigin(valid);
+    const opened = typeof window !== 'undefined' ? window.open(valid, 'hbb_game_tab') : null;
+    if (opened) {
+      engine.setLiveWindow(opened);
+      engine.pingLiveBridge();
+      showBox(
+        feedbackBox,
+        `${valid} लिंक टैब में खुल गया। वहाँ लॉग इन करें — HBB पैनल अपने-आप डेटा इस डैशबोर्ड पर भेजेगा।`
+      );
+    } else {
+      showBox(
+        feedbackBox,
+        'ब्राउज़र ने नया टैब ब्लॉक कर दिया (Popup blocked) — कृपया ब्राउज़र में Popup अनुमति दें या गेम टैब से HBB → Dashboard → "Open in new tab" दबाएँ।',
+        true
+      );
+    }
+  };
+
+  openSiteBtn.addEventListener('click', () => {
+    openLinkedGameSite(step2Msg);
+  });
+
+  openSiteStep3Btn.addEventListener('click', () => {
+    openLinkedGameSite(connDiagMsg);
   });
 
   showScriptBtn.addEventListener('click', () => {

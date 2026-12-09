@@ -183,3 +183,21 @@ test('GET /install/hbb.user.js serves personalized script with x-forwarded heade
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('personalized userscript prioritizes rt.win / window.opener over ui.frame and broadcasts to allTargets()', () => {
+  const res = buildInstallScript(
+    BASE_SCRIPT,
+    'https://up365.pro',
+    'https://dash.example.com'
+  );
+  assert.equal(res.ok, true);
+  assert.doesNotThrow(() => new Function('module', 'exports', res.script));
+
+  const openerIdx = res.script.indexOf('if (window.opener && !window.opener.closed) return window.opener;');
+  const frameIdx = res.script.indexOf('if (ui.frame && ui.frame.contentWindow) return ui.frame.contentWindow;');
+  assert.ok(openerIdx > -1 && frameIdx > -1);
+  assert.ok(openerIdx < frameIdx, 'window.opener must be checked before ui.frame.contentWindow');
+  assert.match(res.script, /function allTargets\(\)/);
+  assert.match(res.script, /var connOk = !!\(dashOrigin\(\) && allTargets\(\)\.length > 0\);/);
+});
+

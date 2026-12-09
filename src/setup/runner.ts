@@ -815,7 +815,12 @@ export class SetupBotController {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4500);
     try {
-      const headers: Record<string, string> = {};
+      const headers: Record<string, string> = {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+      };
       if (secrets.apiKey) {
         headers['X-API-Key'] = secrets.apiKey;
         headers.Authorization = `Bearer ${secrets.apiKey}`;
@@ -827,7 +832,32 @@ export class SetupBotController {
         redirect: 'manual',
       });
       if (res.status >= 500 || res.status === 401 || res.status === 403) {
-        const msg = `Website responded with HTTP ${res.status}. Check URL or house credentials/API key.`;
+        let msg = `Website responded with HTTP ${res.status}. Check URL or house credentials/API key.`;
+        if (res.status === 403) {
+          const cfMitigated = (res.headers.get('cf-mitigated') || '').toLowerCase();
+          const serverHdr = (res.headers.get('server') || '').toLowerCase();
+          const hasCfRay = Boolean(res.headers.get('cf-ray'));
+          let bodySample = '';
+          try {
+            bodySample = (await res.text()).slice(0, 4000).toLowerCase();
+          } catch {
+            bodySample = '';
+          }
+          const isWafChallenge =
+            cfMitigated.includes('challenge') ||
+            hasCfRay ||
+            serverHdr.includes('cloudflare') ||
+            /cf-browser-verification|just a moment|attention required|cloudflare|captcha|ddos-guard|akamai|incapsula/.test(
+              bodySample
+            );
+          if (isWafChallenge) {
+            msg =
+              'Website Cloudflare/WAF (HTTP 403) server-side requests ko block kar rahi hai (yeh House ID/API key ki galti nahi hai). Live / Import tab me "गेम साइट खोलें (लिंक टैब)" + Userscript ya Exposure Relay API (/api/exposure/push) use karein.';
+          } else if (!secrets.apiKey && !secrets.housePassword) {
+            msg =
+              'Website responded with HTTP 403 (datacenter IP ya firewall block ho sakta hai). Agar site browser se khulti hai to Live / Import tab me Linked Tab + Userscript ya Exposure Relay API use karein; warna API key/credentials jaanchein.';
+          }
+        }
         const conn = this.db.updateConnectionStatus('error', msg);
         this.liveStrip.connection = 'error';
         this.liveStrip.lastError = msg;

@@ -270,3 +270,32 @@ test('supervisor in SIMULATION turns bot OFF on critical anomaly; disabled = no 
   assert.equal(g.pingCount, 0);
   assert.deepEqual(g.commands, []);
 });
+
+test('supervisor in LIVE before first game message waits calmly without premature stale/ping errors', () => {
+  const f = new FakeEngine();
+  f.setLive({connected: false, stale: false, running: false, lastMessageAt: null});
+  f.pingLiveBridge = () => {
+    f.pingCount += 1;
+    return {sent: false, ts: Date.now()};
+  };
+  const s = new AutoSupervisor(f, {pingEverySec: 3});
+
+  let now = 10_000;
+  const st1 = s.tick(now);
+  assert.equal(st1.state, 'reconnecting');
+  assert.match(st1.headline, /intezar|intezaar|connect/i);
+  assert.equal(st1.events.length, 0, 'Must not log false stale/ping warnings on initial wait');
+
+  for (let i = 0; i < 12; i++) {
+    now += 1000;
+    s.tick(now);
+  }
+  const latest = s.tick((now += 1000));
+  assert.ok(!latest.events.some((e) => e.text.includes('Live data aana band')));
+  assert.ok(
+    latest.events.some(
+      (e) => e.level === 'info' && e.text.includes('connect nahi hua') && e.text.includes('लिंक टैब')
+    )
+  );
+});
+

@@ -155,9 +155,16 @@ export function inferFieldMapping(samplePayloads: unknown[]): {
   return {mapping, confidence};
 }
 
+export const BROWSER_COMPAT_HEADERS: Record<string, string> = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  Accept: 'application/json, text/html, application/xhtml+xml;q=0.9, */*;q=0.8',
+  'Accept-Language': 'en-US,en;q=0.9',
+};
+
 function buildAuthHeaders(options?: DiscoveryFetchOptions): Record<string, string> {
   const headers: Record<string, string> = {
-    Accept: 'application/json, text/html;q=0.9',
+    ...BROWSER_COMPAT_HEADERS,
   };
   if (options?.secrets?.apiKey) {
     headers['X-API-Key'] = options.secrets.apiKey;

@@ -1108,6 +1108,26 @@ export class DragonTigerEngine {
     return Boolean(normalized);
   }
 
+  private isOpenWindow(src: MessageEventSource | null): src is Window {
+    if (!src || typeof (src as Window).postMessage !== 'function') {
+      return false;
+    }
+    try {
+      return !(src as Window).closed;
+    } catch {
+      return false;
+    }
+  }
+
+  setLiveWindow(win: Window | null): boolean {
+    if (!this.liveOrigin || !this.isOpenWindow(win)) {
+      return false;
+    }
+    this.liveSource = win;
+    this.emit();
+    return true;
+  }
+
   private buildStateDedupSig(data: Record<string, unknown>): string | null {
     if (typeof data.timestamp !== 'number' || !Number.isFinite(data.timestamp)) {
       return null;
@@ -1762,10 +1782,13 @@ export class DragonTigerEngine {
   }
 
   sendLiveCommand(type: 'start' | 'stop' | 'kill'): boolean {
-    if (!this.liveOrigin || !this.liveSource || typeof (this.liveSource as Window).postMessage !== 'function') {
+    if (!this.liveOrigin || !this.isOpenWindow(this.liveSource)) {
+      if (this.liveSource && !this.isOpenWindow(this.liveSource)) {
+        this.liveSource = null;
+      }
       return false;
     }
-    (this.liveSource as Window).postMessage(
+    this.liveSource.postMessage(
       {source: 'HBB-DASH', type},
       this.liveOrigin
     );
@@ -1774,11 +1797,14 @@ export class DragonTigerEngine {
 
   pingLiveBridge(): {sent: boolean; ts: number} {
     const ts = Date.now();
-    if (!this.liveOrigin || !this.liveSource || typeof (this.liveSource as Window).postMessage !== 'function') {
+    if (!this.liveOrigin || !this.isOpenWindow(this.liveSource)) {
+      if (this.liveSource && !this.isOpenWindow(this.liveSource)) {
+        this.liveSource = null;
+      }
       return {sent: false, ts};
     }
     try {
-      (this.liveSource as Window).postMessage(
+      this.liveSource.postMessage(
         {source: 'HBB-DASH', type: 'ping', ts},
         this.liveOrigin
       );
@@ -1789,7 +1815,10 @@ export class DragonTigerEngine {
   }
 
   sendLiveSettings(): boolean {
-    if (!this.liveOrigin || !this.liveSource || typeof (this.liveSource as Window).postMessage !== 'function') {
+    if (!this.liveOrigin || !this.isOpenWindow(this.liveSource)) {
+      if (this.liveSource && !this.isOpenWindow(this.liveSource)) {
+        this.liveSource = null;
+      }
       return false;
     }
     // Strict whitelist of outbound keys
@@ -1813,7 +1842,7 @@ export class DragonTigerEngine {
       payoutTiger: p.Tiger,
       payoutTie: p.Tie,
     };
-    (this.liveSource as Window).postMessage(
+    this.liveSource.postMessage(
       {source: 'HBB-DASH', type: 'settings', payload},
       this.liveOrigin
     );

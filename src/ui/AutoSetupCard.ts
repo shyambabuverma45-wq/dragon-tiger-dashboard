@@ -70,15 +70,20 @@ export function isRunningInIframe(): boolean {
   }
 }
 
-export function detectBrowserKind(userAgent: string): MobileBrowserKind {
+export function detectBrowserKind(
+  userAgent: string,
+  maxTouchPoints = typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0
+): MobileBrowserKind {
   const ua = userAgent || '';
-  if (/iPhone|iPad|iPod/i.test(ua)) {
+  if (/iPhone|iPad|iPod/i.test(ua) || (maxTouchPoints > 1 && /Macintosh/i.test(ua))) {
     return 'ios_safari';
   }
-  if (/Android/i.test(ua) && /Firefox/i.test(ua)) {
+  const isAndroidOrTouchLinux =
+    /Android/i.test(ua) || (maxTouchPoints > 0 && /Linux|X11/i.test(ua));
+  if (isAndroidOrTouchLinux && /Firefox/i.test(ua)) {
     return 'firefox_android';
   }
-  if (/Android/i.test(ua)) {
+  if (isAndroidOrTouchLinux) {
     return 'android_chrome';
   }
   return 'desktop';
@@ -208,7 +213,8 @@ export function createAutoSetupCard(
   const dashOrigin = normalizeOrigin(window.location.origin);
   const inIframe = isRunningInIframe();
   const browserKind = detectBrowserKind(
-    typeof navigator !== 'undefined' ? navigator.userAgent : ''
+    typeof navigator !== 'undefined' ? navigator.userAgent : '',
+    typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0
   );
   const guidance = getBrowserGuidance(browserKind);
 

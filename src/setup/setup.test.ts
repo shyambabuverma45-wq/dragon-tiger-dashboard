@@ -1196,4 +1196,52 @@ test('HTTPS same-origin SQLite deployment marks Step 9 green without optional MY
   });
 });
 
+test('testSiteConnection sends browser-compatible headers and diagnoses Cloudflare/WAF HTTP 403 clearly', async () => {
+  await withRestoredEnv(async () => {
+    delete process.env.MYSQL_URL;
+    process.env.SETUP_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+    let seenUserAgent = '';
+    const wafServer = http.createServer((req, res) => {
+      seenUserAgent = String(req.headers['user-agent'] || '');
+      res.writeHead(403, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'cf-mitigated': 'challenge',
+        server: 'cloudflare',
+      });
+      res.end('<html><title>Just a moment...</title></html>');
+    });
+    serversToClose.push(wafServer);
+    await new Promise<void>((resolve) => wafServer.listen(0, '127.0.0.1', resolve));
+    const wafAddr = wafServer.address() as {port: number};
+    const wafUrl = `http://127.0.0.1:${wafAddr.port}`;
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hbb-waf-403-'));
+    const dbPath = path.join(tmpDir, 'setup-center.db');
+    try {
+      const ctx = createAgentExpressApp({
+        workspaceRoot: process.cwd(),
+        setupDbPath: dbPath,
+        setupAllowLoopback: true,
+      });
+      dbsToClose.push(ctx.setup.db);
+
+      const res = await ctx.setup.controller.saveAndTestConnection('admin', {
+        siteUrl: wafUrl,
+        connectNow: true,
+      });
+      assert.equal(res.ok, false);
+      assert.match(seenUserAgent, /Mozilla\/5\.0/);
+      assert.match(res.error ?? '', /Cloudflare\/WAF \(HTTP 403\)/);
+      assert.match(res.error ?? '', /Live \/ Import/);
+
+      ctx.setup.controller.dispose();
+    } finally {
+      for (const db of dbsToClose.splice(0)) db.close();
+      fs.rmSync(tmpDir, {recursive: true, force: true});
+    }
+  });
+});
+
+
 

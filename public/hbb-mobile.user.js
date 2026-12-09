@@ -1759,10 +1759,22 @@
   }
 
   // ---------- bridge ----------
+  function allTargets() {
+    var out = [];
+    function pushWin(w) {
+      try {
+        if (w && !w.closed && out.indexOf(w) === -1) out.push(w);
+      } catch (e) {}
+    }
+    pushWin(rt.win);
+    pushWin(window.opener);
+    pushWin(ui.frame && ui.frame.contentWindow);
+    return out;
+  }
   function target() {
     if (rt.win && !rt.win.closed) return rt.win;
-    if (ui.frame && ui.frame.contentWindow) return ui.frame.contentWindow;
     if (window.opener && !window.opener.closed) return window.opener;
+    if (ui.frame && ui.frame.contentWindow) return ui.frame.contentWindow;
     return null;
   }
   function isTrustedDashSource(src) {
@@ -1774,10 +1786,28 @@
     return false;
   }
   function send(msg, preferredTarget) {
-    var t = preferredTarget || target(), o = dashOrigin();
-    if (!t || !o) return false;
+    var o = dashOrigin();
+    if (!o) return false;
     msg.source = 'HBB';
-    try { t.postMessage(msg, o); return true; } catch (e) { return false; }
+    if (preferredTarget) {
+      try {
+        if (preferredTarget.closed) return false;
+        preferredTarget.postMessage(msg, o);
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+    var list = allTargets();
+    if (!list.length) return false;
+    var sentAny = false;
+    for (var i = 0; i < list.length; i++) {
+      try {
+        list[i].postMessage(msg, o);
+        sentAny = true;
+      } catch (e) {}
+    }
+    return sentAny;
   }
   window.addEventListener('message', function (ev) {
     var o = dashOrigin();
@@ -1943,7 +1973,7 @@
         ? {Dragon: rt.simRound.dragon, Tiger: rt.simRound.tiger, Tie: rt.simRound.tie}
         : {Dragon: 0, Tiger: 0, Tie: 0};
     rt.last = {p: p, loss: loss, simActive: simActive, effectiveTimer: effectiveTimer, simTot: simActive ? tot : null, cards: (sendDragonCard || sendTigerCard) ? {dragon: sendDragonCard, tiger: sendTigerCard} : null};
-    var connOk = !!(dashOrigin() && target());
+    var connOk = !!(dashOrigin() && allTargets().length > 0);
     var liveReport = buildLiveAutoSetupSummary(p, sideRead);
     send({
       type: 'state',

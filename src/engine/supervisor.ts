@@ -175,6 +175,27 @@ export class AutoSupervisor {
     const healthy = snap.live.connected && !snap.live.stale;
     if (!healthy) {
       this.freshStreak = 0;
+      const awaitingFirstConnection =
+        snap.live.lastMessageAt === null && !snap.live.stale && !snap.live.running;
+      if (awaitingFirstConnection) {
+        this.staleSince = null;
+        if (this.config.autoReconnect && now - this.lastPingAt >= this.config.pingEverySec * 1000) {
+          this.lastPingAt = now;
+          const r = this.engine.pingLiveBridge();
+          this.pings += 1;
+          if (!r.sent && this.pings === 5) {
+            this.log(
+              'info',
+              'Game tab abhi connect nahi hua — Live / Import tab me "गेम साइट खोलें (लिंक टैब)" dabakar site kholein.'
+            );
+          }
+        }
+        this.state = 'reconnecting';
+        return this.status(
+          'Game tab ke connect hone ka intezaar — Live / Import tab se Linked Tab kholein.'
+        );
+      }
+
       if (this.staleSince === null) {
         this.staleSince = now;
         this.log('warn', 'Live data aana band / purana ho gaya.');

@@ -7,6 +7,7 @@ import {DragonTigerEngine} from '../engine/DragonTigerEngine.ts';
 import type {SimulationSnapshot} from '../types.ts';
 import {probeServerHealth} from './healthProbe.ts';
 import {SetupClient} from './setupClient.ts';
+import {detectBrowserKind} from './AutoSetupCard.ts';
 import {
   buildLiveConnectionDiagnostics,
   buildWizardApiUrl,
@@ -701,4 +702,82 @@ test('Wizard Step 4 explains odds-only customer page, keeps Step 7 locked until 
     cleanup();
   }
 });
+
+test('detectBrowserKind recognizes Firefox Android even in Desktop-site mode and openSiteBtn opens linked tab + sets liveSource', async () => {
+  assert.equal(
+    detectBrowserKind(
+      'Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0',
+      5
+    ),
+    'firefox_android'
+  );
+  assert.equal(
+    detectBrowserKind(
+      'Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0',
+      0
+    ),
+    'desktop'
+  );
+
+  const {document, cleanup} = setupDom();
+  try {
+    const mount = document.getElementById('mount')!;
+    const engine = new DragonTigerEngine();
+    const posted: Array<{msg: unknown; origin: string}> = [];
+    const openedCalls: Array<{url: string; target: string; features?: string}> = [];
+    const fakePopup = {
+      closed: false,
+      postMessage(msg: unknown, origin: string) {
+        posted.push({msg, origin});
+      },
+    } as unknown as Window;
+
+    (globalThis.window as unknown as {open: typeof window.open}).open = ((
+      url?: string | URL,
+      target?: string,
+      features?: string
+    ) => {
+      openedCalls.push({url: String(url ?? ''), target: target ?? '', features});
+      return fakePopup;
+    }) as typeof window.open;
+
+    const wiz = createLiveSetupWizard(mount, {
+      engine,
+      lockSiteOrigin: (o) => engine.setLiveOrigin(o),
+      onSetDryRunGuard: () => {},
+      fetchHealthz: async () => true,
+      fetchDeploymentHealth: async () => ({
+        items: [{key: 'encryption_key', status: 'ok'}],
+      }),
+    });
+
+    await wiz.refreshServerHealth();
+    wiz.update(engine.getSnapshot(), true);
+
+    const openBtn = mount.querySelector<HTMLButtonElement>('[data-wiz="openSiteBtn"]')!;
+    assert.equal(openBtn.disabled, false);
+    openBtn.click();
+
+    assert.equal(openedCalls.length, 1);
+    assert.equal(openedCalls[0].url, 'https://up365.pro');
+    assert.equal(openedCalls[0].target, 'hbb_game_tab');
+    assert.equal(openedCalls[0].features, undefined);
+    assert.ok(
+      posted.some(
+        (p) =>
+          p.origin === 'https://up365.pro' &&
+          (p.msg as {source?: string; type?: string}).source === 'HBB-DASH' &&
+          (p.msg as {source?: string; type?: string}).type === 'ping'
+      ),
+      'Opening linked tab must immediately enable and send ping to game window'
+    );
+
+    const step2Msg = mount.querySelector<HTMLElement>('[data-wiz="step2Msg"]')!;
+    assert.match(step2Msg.textContent ?? '', /लिंक टैब में खुल गया/);
+    wiz.dispose();
+  } finally {
+    cleanup();
+  }
+});
+
 
