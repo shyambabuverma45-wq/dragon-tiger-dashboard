@@ -200,6 +200,8 @@ test('personalized userscript prioritizes rt.win / window.opener over ui.frame a
   assert.match(res.script, /function allTargets\(\)/);
   assert.match(res.script, /var connOk = !!\(dashOrigin\(\) && allTargets\(\)\.length > 0\);/);
   assert.match(res.script, /\/\/ @grant\s+GM_xmlhttpRequest/);
+  assert.match(res.script, /\/\/ @grant\s+unsafeWindow/);
+  assert.match(res.script, /\/\/ @run-at\s+document-start/);
   assert.match(res.script, /unpickableOddsOnly = isOddsOnlyMode && \(k === 'dragon' \|\| k === 'tiger' \|\| k === 'tie'\)/);
 });
 
@@ -222,23 +224,37 @@ test('userscript ignores video stream telemetry keys and CDN URLs while still de
   assert.equal(videoMeta.hasOddsOnly, false);
   assert.equal(videoMeta.hasTotals, false);
 
-  // Real odds & casino timer (atime) must be extracted accurately
+  // Real odds, nation field, exchange C1/C2 compact cards, & casino timer (atime) must extract accurately
   const realOdds = core.extractExposureFromPayload({
     mid: 'dt20_9911',
     atime: 14,
+    C1: '1SS',
+    C2: 'KHH',
     t1: [
-      {nat: 'Dragon', b1: '1.95'},
-      {nat: 'Tiger', b1: '1.95'},
-      {nat: 'Tie', b1: '9.00'},
+      {nation: 'Dragon', b1: '2.00'},
+      {nation: 'Tiger', b1: '2.00'},
+      {nation: 'Tie', b1: '50'},
     ],
   });
   assert.equal(realOdds.hasTotals, false);
   assert.equal(realOdds.hasOddsOnly, true);
   assert.equal(realOdds.timer, 14);
   assert.equal(realOdds.roundId, 'dt20_9911');
-  assert.equal(realOdds.detectedOdds.Dragon, 1.95);
-  assert.equal(realOdds.detectedOdds.Tiger, 1.95);
-  assert.equal(realOdds.detectedOdds.Tie, 9);
+  assert.equal(realOdds.detectedOdds.Dragon, 2);
+  assert.equal(realOdds.detectedOdds.Tiger, 2);
+  assert.equal(realOdds.detectedOdds.Tie, 50);
+  assert.deepEqual(realOdds.dragonCard, {rank: 1, suit: '♠'});
+  assert.deepEqual(realOdds.tigerCard, {rank: 13, suit: '♥'});
+
+  // Image filename compact codes (10DD.png / back.png)
+  assert.deepEqual(
+    core.parseCard({textContent: '', attributes: {}, src: 'https://cdn.example.com/cards/10DD.png'}),
+    {rank: 10, suit: '♦'}
+  );
+  assert.equal(
+    core.parseCard({textContent: '', attributes: {}, src: 'https://cdn.example.com/cards/back.png'}),
+    null
+  );
 
   // Video CDN URLs are filtered out of Network Probe; game API URLs are kept
   assert.equal(
@@ -254,4 +270,5 @@ test('userscript ignores video stream telemetry keys and CDN URLs while still de
     false
   );
 });
+
 

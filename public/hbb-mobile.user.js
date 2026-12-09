@@ -7,8 +7,9 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
 // @connect      *
-// @run-at       document-idle
+// @run-at       document-start
 // @noframes
 // ==/UserScript==
 /*
@@ -182,10 +183,40 @@
     return m ? SUIT_WORD_MAP[m[1].toLowerCase()] : null;
   }
 
+  function parseCompactCardToken(raw) {
+    if (!raw || typeof raw !== 'string') return {rank: null, suit: null};
+    var clean = raw.trim().replace(/^0+(?=[1-9])/, '');
+    if (!clean || /^(back|card[_-]?back|none|empty|null)$/i.test(clean)) return {rank: null, suit: null};
+    // Double-suit Indian exchange codes: 10SS, 1SS, KHH, QDD, JCC, ASS (never matches '10s' seconds)
+    var m = clean.match(/^(10|[2-9]|[AJQKajqk]|1)[_\-]?([SHDCshdc])\2$/);
+    if (m) {
+      var rk = m[1] === '1' ? 1 : rankFromToken(m[1]);
+      var st = SUIT_LETTER_MAP[m[2].toUpperCase()] || null;
+      if (rk != null && st != null) return {rank: rk, suit: st};
+    }
+    // Single uppercase suit codes: 10S, AS, 1S, KH (never lowercase '10s')
+    m = clean.match(/^(10|[2-9]|[AJQK]|1)[_\-]?([SHDC])$/);
+    if (m) {
+      var rkUp = m[1] === '1' ? 1 : rankFromToken(m[1]);
+      var stUp = SUIT_LETTER_MAP[m[2]] || null;
+      if (rkUp != null && stUp != null) return {rank: rkUp, suit: stUp};
+    }
+    // Suit-first uppercase codes: S10, H1, HA, D10, CK, SS10
+    m = clean.match(/^([SHDC])\1?[_\-]?(10|[2-9]|[AJQK]|1)$/);
+    if (m) {
+      var st2 = SUIT_LETTER_MAP[m[1]] || null;
+      var rk2 = m[2] === '1' ? 1 : rankFromToken(m[2]);
+      if (rk2 != null && st2 != null) return {rank: rk2, suit: st2};
+    }
+    return {rank: null, suit: null};
+  }
+
   function parseCardText(str) {
     if (!str) return {rank: null, suit: null};
     var s = String(str).trim();
     if (!s) return {rank: null, suit: null};
+    var compact = parseCompactCardToken(s);
+    if (compact.rank != null) return compact;
     var suit = suitFromSymbolOrWord(s);
     var rank = null;
     var m = s.match(/(?:^|[^A-Za-z0-9])(ace|jack|queen|king)(?:$|[^A-Za-z0-9])/i);
@@ -221,15 +252,24 @@
   function parseCardFilename(url) {
     var base = extractFilename(url);
     if (!base) return {rank: null, suit: null};
+    var compact = parseCompactCardToken(base);
+    if (compact.rank != null) return compact;
     var suit = suitFromSymbolOrWord(base);
     var rank = null;
     var m = base.match(/(?:^|[^A-Za-z0-9])(ace|jack|queen|king)(?:$|[^A-Za-z0-9])/i);
     if (m) rank = rankFromToken(m[1]);
     if (rank == null || suit == null) {
-      m = base.match(/(?:^|[^A-Za-z0-9])(10|[2-9]|[AJQKajqk])[_\-]?([SHDCshdc])(?:$|[^A-Za-z0-9])/);
+      m = base.match(/(?:^|[^A-Za-z0-9])(10|[2-9]|[AJQKajqk]|1)[_\-]?([SHDCshdc])\2?(?:$|[^A-Za-z0-9])/);
       if (m) {
-        if (rank == null) rank = rankFromToken(m[1]);
+        if (rank == null) rank = m[1] === '1' ? 1 : rankFromToken(m[1]);
         if (suit == null) suit = SUIT_LETTER_MAP[m[2].toUpperCase()] || null;
+      }
+    }
+    if (rank == null || suit == null) {
+      m = base.match(/(?:^|[^A-Za-z0-9])([SHDCshdc])\1?[_\-]?(10|[2-9]|[AJQKajqk]|1)(?:$|[^A-Za-z0-9])/);
+      if (m) {
+        if (suit == null) suit = SUIT_LETTER_MAP[m[1].toUpperCase()] || null;
+        if (rank == null) rank = m[2] === '1' ? 1 : rankFromToken(m[2]);
       }
     }
     if (rank == null) {
@@ -842,13 +882,38 @@
       }
       var cardEl = null;
       all.forEach(function (e) {
-        if (cardEl || !/card/.test(hintOf(e))) return;
+        if (cardEl) return;
+        var cardHint = hintOf(e) + ' ' + getCardAttr(e, 'src') + ' ' + getCardAttr(e, 'alt') + ' ' + hintOf(e.parentElement);
+        if (!/card|playing|result[-_]?img|c1|c2/i.test(cardHint)) return;
         var up = e, ok = false;
-        for (var k = 0; up && k < 4; k++, up = up.parentElement) if (hintOf(up).indexOf(key) > -1) ok = true;
+        for (var k = 0; up && k < 4; k++, up = up.parentElement) {
+          var uh = hintOf(up);
+          if (uh.indexOf(key) > -1) { ok = true; break; }
+          if (up.children && up.children.length <= 4 && new RegExp('\\b' + key + '\\b', 'i').test(flat(up.textContent))) {
+            ok = true; break;
+          }
+        }
         if (ok && parseCard(e)) cardEl = e;
       });
       if (cardEl) put('sel', key + 'Card', cardEl, 'card');
     });
+    if (!res.sel.dragonCard && !res.sel.tigerCard) {
+      var dealtCards = all.filter(function (e) {
+        var ch = hintOf(e) + ' ' + getCardAttr(e, 'src') + ' ' + hintOf(e.parentElement);
+        return /card|video[-_]?cards/i.test(ch) && (e.tagName === 'IMG' || e.children.length <= 2) && parseCard(e);
+      });
+      var uniqCards = [];
+      for (var dci = 0; dci < dealtCards.length; dci++) {
+        var dc = dealtCards[dci];
+        if (!uniqCards.some(function (u) { return u === dc || u.contains(dc) || dc.contains(u); })) {
+          uniqCards.push(dc);
+        }
+      }
+      if (uniqCards.length === 2) {
+        put('sel', 'dragonCard', uniqCards[0], 'card pair[0]');
+        put('sel', 'tigerCard', uniqCards[1], 'card pair[1]');
+      }
+    }
 
     // 3) timer (including multi-span containers & svg text)
     var bestT = null, bestTs = 0;
@@ -957,10 +1022,17 @@
     var rid = null;
     leaves.some(function (e) {
       var t = flat(e.textContent), h = hintOf(e) + ' ' + hintOf(e.parentElement);
-      if (/round|period|issue|game-?id|draw-?no|match-?id|table-?id|\bperiod\b/.test(h) && /\d{3,}/.test(t) && t.length <= 40) { rid = e; return true; }
+      if (/round|period|issue|game[-_]?id|draw[-_]?no|match[-_]?id|table[-_]?id|market[-_]?id|\bmid\b|\brno\b/.test(h) && /\d{3,}/.test(t) && t.length <= 40) { rid = e; return true; }
       return false;
     });
-    if (!rid) all.some(function (e) { var o = ownText(e); if (/^round\W*#?\s*\d{2,}/i.test(o)) { rid = e; return true; } return false; });
+    if (!rid) all.some(function (e) {
+      if (e.children.length > 2) return false;
+      var t = flat(e.textContent);
+      if (t.length <= 48 && /^(?:round(?:\s*id|\s*no)?|r\.?\s*id|r\.?\s*no|market\s*id|\bmid\b)\s*[:#\-]?\s*#?\s*[a-z0-9_-]*\d{3,}$/i.test(t)) {
+        rid = e; return true;
+      }
+      return false;
+    });
     if (rid) put('sel', 'roundId', rid, 'round');
 
     // 6) bet controls: amount input, confirm button, chips (supports exchange stake inputs & +100/1k quick stake chips)
@@ -995,7 +1067,9 @@
         if (!isNumText(cleanChipText)) return;
         var h = hintOf(e) + ' ' + hintOf(e.parentElement) + ' ' + hintOf(e.parentElement && e.parentElement.parentElement);
         if (/\b(dragon|tiger|tie|odds|payout|card|rank|balance|wallet|timer|round|header|nav|menu)\b/.test(h)) return;
-        var isClickableChip = /^(BUTTON|A)$/i.test(e.tagName) || e.getAttribute('role') === 'button' || e.hasAttribute('onclick') || /chip|coin|denom|stake|quick|btn|amt/.test(h);
+        var hasPointer = false;
+        try { hasPointer = doc.defaultView && doc.defaultView.getComputedStyle(e).cursor === 'pointer'; } catch (err) {}
+        var isClickableChip = /^(BUTTON|A)$/i.test(e.tagName) || e.getAttribute('role') === 'button' || e.hasAttribute('onclick') || /chip|coin|denom|stake|quick|btn|amt/.test(h) || hasPointer;
         if (!isClickableChip) return;
         var v = parseNum(cleanChipText);
         if (v == null || v < 1 || v > 1e6 || chips[v]) return;
@@ -1252,8 +1326,8 @@
       return acc;
     }
     var keys = Object.keys(payload);
-    // Support exchange runner objects such as {nat: 'Dragon', b1: '1.95', stake: 42000}
-    var runnerRaw = payload.nat || payload.runnerName || payload.side || payload.selectionName || payload.name || '';
+    // Support exchange runner objects such as {nat: 'Dragon', nation: 'Dragon', b1: '1.95', stake: 42000}
+    var runnerRaw = payload.nat || payload.nation || payload.runnerName || payload.side || payload.selectionName || payload.name || payload.label || '';
     var runnerSide = typeof runnerRaw === 'string' ? (
       /^\s*dragon\s*$/i.test(runnerRaw) ? 'Dragon' :
       /^\s*tiger\s*$/i.test(runnerRaw) ? 'Tiger' :
@@ -1307,11 +1381,24 @@
         var rStr = String(v).trim();
         if (rStr) acc.roundId = rStr.slice(0, 40);
       }
-      if (typeof v === 'string' && /dragon.*card|dcard|^c1$/.test(kl) && acc.dragonCard == null) {
+      if (typeof v === 'string' && /^(?:dragon.*card|dcard|c1|card1)$/.test(kl) && acc.dragonCard == null) {
         var dc = parseCardText(v); if (dc && dc.rank != null) acc.dragonCard = dc;
       }
-      if (typeof v === 'string' && /tiger.*card|tcard|^c2$/.test(kl) && acc.tigerCard == null) {
+      if (typeof v === 'string' && /^(?:tiger.*card|tcard|c2|card2)$/.test(kl) && acc.tigerCard == null) {
         var tc = parseCardText(v); if (tc && tc.rank != null) acc.tigerCard = tc;
+      }
+      if (typeof v === 'string' && (kl === 'cards' || kl === 'card') && v.indexOf(',') > -1 && acc.dragonCard == null && acc.tigerCard == null) {
+        var cParts = v.split(',');
+        var dcs = parseCardText(cParts[0]);
+        var tcs = parseCardText(cParts[1]);
+        if (dcs && dcs.rank != null) acc.dragonCard = dcs;
+        if (tcs && tcs.rank != null) acc.tigerCard = tcs;
+      }
+      if (Array.isArray(v) && (kl === 'cards' || kl === 'card') && v.length >= 2 && typeof v[0] === 'string' && typeof v[1] === 'string') {
+        var dca = parseCardText(v[0]);
+        var tca = parseCardText(v[1]);
+        if (acc.dragonCard == null && dca && dca.rank != null) acc.dragonCard = dca;
+        if (acc.tigerCard == null && tca && tca.rank != null) acc.tigerCard = tca;
       }
       if (v && typeof v === 'object') {
         if ((kl === 'totals' || kl === 'pool' || kl === 'exposure' || kl === 'stakes' || kl === 'bets') && !Array.isArray(v)) {
@@ -1402,9 +1489,10 @@
     cssPath: cssPath
   };
   if (typeof module !== 'undefined' && module.exports) { module.exports = core; }
-  if (typeof document === 'undefined' || typeof window === 'undefined' || !document.body) return;
+  if (typeof document === 'undefined' || typeof window === 'undefined') return;
   if (window.__HBB_MOBILE__) return;
   window.__HBB_MOBILE__ = true;
+  var pageWin = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindow : window;
 
   // ---------- config ----------
   var SEL_KEYS = ['timer', 'balance', 'roundId', 'dragon', 'tiger', 'tie', 'dragonCard', 'tigerCard'];
@@ -1446,7 +1534,7 @@
   // runtime state (never persisted: every load is STOPPED + DRY-RUN)
   var rt = {running: false, dryRun: true, killed: false, status: 'Stopped', msgs: 0, lastTimer: null, roundId: 1,
     round: {id: null, bets: 0, spent: 0, own: {Dragon: 0, Tiger: 0, Tie: 0}, staleSig: null},
-    last: null, lastSide: null, busy: false, win: null, pick: null, log: [],
+    last: null, lastSide: null, busy: false, win: null, pick: null, log: [], seenOddsOnly: false,
     netFeed: null, netMetaFeed: null, exposureApiFeed: null, netProbes: [], emitterFeed: null,
     adminSharedFeed: null, adminPublishedCount: 0,
     simRound: {id: 1, timer: 15, dragon: 4200, tiger: 6800, tie: 300}};
@@ -1519,15 +1607,28 @@
   function cardSig(d, t) { return d && t ? d.rank + (d.suit || '') + '|' + t.rank + (t.suit || '') : null; }
 
   // Read-only exposure bridge for backend HBBEmitter / provider API callback
-  window.HBBExposureBridge = {
-    pushTotals: function (data) {
-      if (!data || typeof data !== 'object') return false;
-      var parsed = extractExposureFromPayload(data);
-      if (!parsed.hasTotals) return false;
-      rt.emitterFeed = Object.assign({ts: Date.now()}, parsed);
-      return true;
+  function pushEmitterTotals(data) {
+    if (!data || typeof data !== 'object') return false;
+    var parsed = extractExposureFromPayload(data);
+    if (!parsed.hasTotals) return false;
+    rt.emitterFeed = Object.assign({ts: Date.now()}, parsed);
+    return true;
+  }
+  window.HBBExposureBridge = {pushTotals: pushEmitterTotals};
+  try {
+    if (pageWin && pageWin !== window) {
+      if (typeof exportFunction === 'function') {
+        var bridgeObj = (typeof cloneInto === 'function') ? cloneInto({}, pageWin) : {};
+        exportFunction(pushEmitterTotals, bridgeObj, {defineAs: 'pushTotals'});
+        pageWin.HBBExposureBridge = bridgeObj;
+      } else {
+        pageWin.HBBExposureBridge = {pushTotals: pushEmitterTotals};
+      }
     }
-  };
+    window.addEventListener('hbb:exposure', function (ev) {
+      if (ev && ev.detail) pushEmitterTotals(ev.detail);
+    });
+  } catch (e) {}
 
   function safeProbeUrl(rawUrl) {
     if (!rawUrl || typeof rawUrl !== 'string') return '';
@@ -1579,74 +1680,116 @@
     } catch (e) {}
   }
 
+  function observeResourceEndpoints() {
+    var found = [];
+    try {
+      if (typeof performance === 'undefined' || !performance.getEntriesByType) return found;
+      var dOrig = dashOrigin();
+      var entries = performance.getEntriesByType('resource') || [];
+      for (var i = entries.length - 1; i >= 0 && found.length < 4; i--) {
+        var en = entries[i];
+        if (!en || !en.name) continue;
+        if (en.initiatorType !== 'fetch' && en.initiatorType !== 'xmlhttprequest') continue;
+        if (dOrig && en.name.indexOf(dOrig) === 0) continue;
+        if (isIgnoredProbeUrl(en.name)) continue;
+        if (/\.(?:js|css|png|jpe?g|webp|gif|svg|woff2?|ttf|ico)(?:$|[?#])/i.test(en.name)) continue;
+        var cleanUrl = safeProbeUrl(en.name);
+        if (cleanUrl && found.indexOf(cleanUrl) === -1) found.push(cleanUrl);
+      }
+    } catch (e) {}
+    return found;
+  }
+
+  function wrapWindowProp(win, prop, wrapperBuilder) {
+    try {
+      var orig = win[prop];
+      if (!orig) return;
+      var wrapped = wrapperBuilder(orig);
+      if (typeof exportFunction === 'function' && win !== window) {
+        try {
+          exportFunction(wrapped, win, {defineAs: prop});
+          return;
+        } catch (e) {}
+      }
+      win[prop] = wrapped;
+    } catch (e) {}
+  }
+
   // Strictly passive, read-only observer for fetch, XHR, WebSocket/Socket.IO, postMessage & same-origin iframes
   function installPassiveObserverOnWindow(win) {
     if (!win || win.__HBB_NET_HOOKED__) return;
     try {
       win.__HBB_NET_HOOKED__ = true;
       if (typeof win.fetch === 'function') {
-        var origFetch = win.fetch;
-        win.fetch = function () {
-          var reqUrl = typeof arguments[0] === 'string' ? arguments[0] : (arguments[0] && arguments[0].url) || '';
-          var p = origFetch.apply(this, arguments);
-          try {
-            p.then(function (res) {
-              try {
-                if (res && res.ok && typeof res.clone === 'function') {
-                  var ct = (res.headers && res.headers.get && res.headers.get('content-type')) || '';
-                  if (/json|text/i.test(ct)) {
-                    res.clone().text().then(function (txt) {
-                      if (txt && txt.length < 200000) recordNetworkPayload(txt, 'FETCH', res.url || reqUrl);
-                    }).catch(function () {});
+        wrapWindowProp(win, 'fetch', function (origFetch) {
+          return function () {
+            var reqUrl = typeof arguments[0] === 'string' ? arguments[0] : (arguments[0] && arguments[0].url) || '';
+            var p = origFetch.apply(this, arguments);
+            try {
+              p.then(function (res) {
+                try {
+                  if (res && res.ok && typeof res.clone === 'function') {
+                    var ct = (res.headers && res.headers.get && res.headers.get('content-type')) || '';
+                    if (/json|text/i.test(ct)) {
+                      res.clone().text().then(function (txt) {
+                        if (txt && txt.length < 200000) recordNetworkPayload(txt, 'FETCH', res.url || reqUrl);
+                      }).catch(function () {});
+                    }
                   }
-                }
-              } catch (e) {}
-            }).catch(function () {});
-          } catch (e) {}
-          return p;
-        };
+                } catch (e) {}
+              }).catch(function () {});
+            } catch (e) {}
+            return p;
+          };
+        });
       }
       if (typeof win.XMLHttpRequest === 'function' && win.XMLHttpRequest.prototype) {
-        var origOpen = win.XMLHttpRequest.prototype.open;
-        var origSend = win.XMLHttpRequest.prototype.send;
-        win.XMLHttpRequest.prototype.open = function (method, url) {
-          this.__hbbUrl = url || '';
-          return origOpen.apply(this, arguments);
-        };
-        win.XMLHttpRequest.prototype.send = function () {
-          try {
-            var xhr = this;
-            xhr.addEventListener('load', function () {
-              try {
-                if (xhr.status >= 200 && xhr.status < 300) {
-                  if (!xhr.responseType || xhr.responseType === 'text') {
-                    if (typeof xhr.responseText === 'string' && xhr.responseText.length < 200000) {
-                      recordNetworkPayload(xhr.responseText, 'XHR', xhr.responseURL || xhr.__hbbUrl);
+        var proto = win.XMLHttpRequest.prototype;
+        wrapWindowProp(proto, 'open', function (origOpen) {
+          return function (method, url) {
+            this.__hbbUrl = url || '';
+            return origOpen.apply(this, arguments);
+          };
+        });
+        wrapWindowProp(proto, 'send', function (origSend) {
+          return function () {
+            try {
+              var xhr = this;
+              xhr.addEventListener('load', function () {
+                try {
+                  if (xhr.status >= 200 && xhr.status < 300) {
+                    if (!xhr.responseType || xhr.responseType === 'text') {
+                      if (typeof xhr.responseText === 'string' && xhr.responseText.length < 200000) {
+                        recordNetworkPayload(xhr.responseText, 'XHR', xhr.responseURL || xhr.__hbbUrl);
+                      }
+                    } else if (xhr.responseType === 'json' && xhr.response) {
+                      recordNetworkPayload(xhr.response, 'XHR', xhr.responseURL || xhr.__hbbUrl);
                     }
-                  } else if (xhr.responseType === 'json' && xhr.response) {
-                    recordNetworkPayload(xhr.response, 'XHR', xhr.responseURL || xhr.__hbbUrl);
                   }
-                }
-              } catch (e) {}
-            });
-          } catch (e) {}
-          return origSend.apply(this, arguments);
-        };
+                } catch (e) {}
+              });
+            } catch (e) {}
+            return origSend.apply(this, arguments);
+          };
+        });
       }
       if (typeof win.WebSocket === 'function' && win.WebSocket.prototype) {
         var OrigWS = win.WebSocket;
-        win.WebSocket = function (url, protocols) {
-          var ws = protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
-          try {
-            ws.addEventListener('message', function (ev) {
-              if (ev && typeof ev.data === 'string' && ev.data.length < 200000) {
-                recordNetworkPayload(ev.data, 'WS', typeof url === 'string' ? url : '');
-              }
-            });
-          } catch (e) {}
-          return ws;
-        };
-        win.WebSocket.prototype = OrigWS.prototype;
+        try {
+          var wrappedWs = function (url, protocols) {
+            var ws = protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
+            try {
+              ws.addEventListener('message', function (ev) {
+                if (ev && typeof ev.data === 'string' && ev.data.length < 200000) {
+                  recordNetworkPayload(ev.data, 'WS', typeof url === 'string' ? url : '');
+                }
+              });
+            } catch (e) {}
+            return ws;
+          };
+          wrappedWs.prototype = OrigWS.prototype;
+          win.WebSocket = wrappedWs;
+        } catch (e) {}
       }
       if (typeof win.addEventListener === 'function') {
         win.addEventListener('message', function (ev) {
@@ -1661,6 +1804,7 @@
     } catch (e) {}
   }
   installPassiveObserverOnWindow(window);
+  if (pageWin && pageWin !== window) installPassiveObserverOnWindow(pageWin);
 
   function normalizeExposureApiUrl(raw) {
     var trimmed = raw ? String(raw).trim() : '';
@@ -2298,7 +2442,9 @@
     var rep = ui.root.querySelector('[data-k=autoRep]'); if (rep) rep.textContent = autoRepText;
     var mp = ui.root.querySelector('[data-k=missingPicks]');
     if (mp) {
-      var isOddsOnlyMode = Boolean((p && p.oddsOnlyDetected && !p.hasPoolTotals) || (lastAutoSetupReport && lastAutoSetupReport.oddsOnlyDetected && !(p && p.hasPoolTotals)));
+      var isOddsOnlyMode = Boolean((p && p.oddsOnlyDetected && !p.hasPoolTotals) || (lastAutoSetupReport && lastAutoSetupReport.oddsOnlyDetected && !(p && p.hasPoolTotals)) || (rt.seenOddsOnly && !(p && p.hasPoolTotals)));
+      if (p && p.oddsOnlyDetected) rt.seenOddsOnly = true;
+      if (p && p.hasPoolTotals) rt.seenOddsOnly = false;
       var missMain = [];
       ['timer', 'balance', 'dragon', 'tiger', 'tie'].forEach(function (k) {
         var coveredByApi = Boolean(p && p.hasPoolTotals && (k === 'dragon' || k === 'tiger' || k === 'tie'));
@@ -2325,7 +2471,7 @@
         (hasTotalsOk ? '✅' : '❌') + ' 1. Pool Totals (' + (hasTotalsOk ? esc(p.adminBridgeOrigin ? 'Admin Tab: ' + p.adminBridgeOrigin : p.totalsSource) : 'connect Admin Tab, HBBEmitter or Exposure API URL below') + ')<br>' +
         (hasBetCtrlsOk ? '✅' : '❌') + ' 2. Bet Controls (dragonBtn, tigerBtn &amp; chips/amount)<br>' +
         (hasDashConnOk ? '✅' : '⏳') + ' 3. Dashboard Bridge (' + (dashOrigin() || 'set Dashboard URL') + ')</div>';
-      var oddsBanner = p && p.oddsOnlyDetected && !p.hasPoolTotals
+      var oddsBanner = isOddsOnlyMode && !hasTotalsOk
         ? '<div class="card warn" style="margin-bottom:6px"><b>Customer Page (Odds Only):</b> Total stakes for Dragon/Tiger/Tie are not on this page — do not Pick odds. Open your <b>Admin Exposure Panel</b> tab (set Role = Admin above), click <b>Use Dashboard Exposure API</b> below, or connect <b>HBBEmitter</b>.</div>'
         : '';
       if (!missMain.length && !missSide.length) {
@@ -2357,9 +2503,14 @@
     $('settings').textContent = 'Active bot settings (from dashboard):\n' + JSON.stringify(cfg.settings);
     var np = ui.root.querySelector('[data-k=netProbe]');
     if (np) {
-      np.textContent = rt.netProbes.length
-        ? 'Network Probe (Fetch/XHR/WS/Iframe):\n' + rt.netProbes.join('\n')
-        : 'Network Probe (Fetch/XHR/WS/Iframe): no game JSON payloads captured yet.';
+      if (rt.netProbes.length) {
+        np.textContent = 'Network Probe (Fetch/XHR/WS/Iframe):\n' + rt.netProbes.join('\n');
+      } else {
+        var resUrls = observeResourceEndpoints();
+        np.textContent = resUrls.length
+          ? 'Network Probe (Fetch/XHR/WS/Iframe): no game JSON payloads captured yet.\nActive endpoints: ' + resUrls.join(', ')
+          : 'Network Probe (Fetch/XHR/WS/Iframe): listening for game API/WS payloads...';
+      }
     }
     if (full) {
       Array.prototype.forEach.call(ui.root.querySelectorAll('[data-t]'), function (b) { b.classList.toggle('on', b.getAttribute('data-t') === ui.tab); });
@@ -2473,15 +2624,31 @@
     Object.keys(r.sel).forEach(function (k) { cfg.sel[k] = r.sel[k]; });
     Object.keys(r.bet).forEach(function (k) { cfg.bet[k] = r.bet[k]; });
     Object.keys(r.sideSel || {}).forEach(function (k) { cfg.sideSel[k] = r.sideSel[k]; });
-    // Clear stale side-bet selectors that disappeared from DOM so re-detect stays honest
+    // Clear stale selectors that disappeared from DOM so re-detect stays honest
+    SEL_KEYS.forEach(function (k) {
+      if (!r.sel[k] && cfg.sel[k] && !q(cfg.sel[k])) delete cfg.sel[k];
+    });
+    BET_KEYS.forEach(function (k) {
+      if (!r.bet[k] && cfg.bet[k] && !q(cfg.bet[k])) delete cfg.bet[k];
+    });
+    if (r.chips) {
+      cfg.chips = r.chips;
+    } else if (cfg.chips) {
+      try {
+        var parsedChips = JSON.parse(cfg.chips);
+        var anyChipInDom = Object.keys(parsedChips || {}).some(function (ck) { return parsedChips[ck] && q(parsedChips[ck]); });
+        if (!anyChipInDom) cfg.chips = '';
+      } catch (err) { cfg.chips = ''; }
+    }
     SIDE_SPECS.forEach(function (sp) {
       if (cfg.sideSel[sp.key] && !q(cfg.sideSel[sp.key])) delete cfg.sideSel[sp.key];
     });
-    if (r.chips) cfg.chips = r.chips;
     save();
     var p = readPage(), lines = [];
     var sb = readSideBetsAcrossDocs();
     rt.lastSide = sb;
+    if (p.oddsOnlyDetected || r.oddsOnlyDetected) rt.seenOddsOnly = true;
+    if (p.hasPoolTotals) rt.seenOddsOnly = false;
     for (i = 0; i < r.found.length; i++) lines.push('OK  ' + r.found[i].key + ' -> "' + r.found[i].preview + '" (' + r.found[i].why + ')');
     var missingAll = [];
     ['timer', 'balance', 'dragon', 'tiger', 'tie'].forEach(function (k) {
@@ -2490,7 +2657,8 @@
     ['dragonBtn', 'tigerBtn', 'tieBtn'].forEach(function (k) {
       if (!cfg.bet[k]) missingAll.push(k);
     });
-    var isOddsOnlyReport = Boolean((p.oddsOnlyDetected || r.oddsOnlyDetected) && !p.hasPoolTotals);
+    if (!cfg.bet.amountInput && !cfg.chips) missingAll.push('amountInput');
+    var isOddsOnlyReport = Boolean((p.oddsOnlyDetected || r.oddsOnlyDetected || rt.seenOddsOnly) && !p.hasPoolTotals);
     if (isOddsOnlyReport) {
       lines.push('NOTE: Customer page shows ODDS only (no Dragon/Tiger/Tie total stakes to Pick). Use Admin Tab Bridge, HBBEmitter, or Exposure API URL; Dry-Run Simulation can Start immediately.');
     }
@@ -2560,51 +2728,82 @@
     }, 400);
     log('Auto-login submitted for ' + cfg.login.user.slice(0, 2) + '***');
   }
-  [1500, 6000].forEach(function (ms) { setTimeout(function () { try { tryLogin(); } catch (e) { log('Auto-login error: ' + (e && e.message)); } }, ms); });
+  function onDomReady(cb) {
+    if (document.body) { cb(); return; }
+    var ran = false;
+    function fire() {
+      if (ran || !document.body) return;
+      ran = true;
+      cb();
+    }
+    document.addEventListener('DOMContentLoaded', fire);
+    window.addEventListener('load', fire);
+    var waitBody = setInterval(function () {
+      if (document.body) {
+        clearInterval(waitBody);
+        fire();
+      }
+    }, 50);
+  }
 
-  buildUI(); render(true);
-  if (PRESET.autoSetup) {
-    try { runAutoSetup(true); } catch (e) { log('Auto setup error: ' + (e && e.message)); }
-    [2500, 9000, 22000].forEach(function (ms) {
-      setTimeout(function () {
-        if (!hasCoreSetupComplete() || hasBrokenSelector()) {
-          try { runAutoSetup(false); } catch (e) { log('Auto setup error: ' + (e && e.message)); }
-        }
-      }, ms);
-    });
-  }
-  var mutationTimer = null;
-  var autoDetectTimer = null;
-  if (typeof MutationObserver === 'function') {
-    try {
-      var observer = new MutationObserver(function (mutations) {
-        var relevant = false;
-        for (var i = 0; i < mutations.length; i++) {
-          var t = mutations[i].target;
-          if (!ui.host || (t !== ui.host && !ui.host.contains(t))) { relevant = true; break; }
-        }
-        if (!relevant) return;
-        if (!mutationTimer) {
-          mutationTimer = setTimeout(function () {
-            mutationTimer = null;
-            tick(false).catch(function () {});
-          }, 180);
-        }
-        if (!autoDetectTimer && (PRESET.autoSetup || Object.keys(cfg.sel).length > 0)) {
-          autoDetectTimer = setTimeout(function () {
-            autoDetectTimer = null;
-            if (Date.now() - lastAutoRunAt < 5000) return;
-            var broken = hasBrokenSelector();
-            if (broken || (PRESET.autoSetup && !hasCoreSetupComplete() && autoSetupRetries < 3)) {
-              autoSetupRetries++;
-              try { runAutoSetup(false); } catch (e) { log('Auto re-detect error: ' + (e && e.message)); }
-            }
-          }, 800);
-        }
+  onDomReady(function () {
+    [1500, 6000].forEach(function (ms) { setTimeout(function () { try { tryLogin(); } catch (e) { log('Auto-login error: ' + (e && e.message)); } }, ms); });
+
+    buildUI(); render(true);
+    if (PRESET.autoSetup) {
+      try { runAutoSetup(true); } catch (e) { log('Auto setup error: ' + (e && e.message)); }
+      [2500, 9000, 22000].forEach(function (ms) {
+        setTimeout(function () {
+          if (!hasCoreSetupComplete() || hasBrokenSelector()) {
+            try { runAutoSetup(false); } catch (e) { log('Auto setup error: ' + (e && e.message)); }
+          }
+        }, ms);
       });
-      observer.observe(document.body, {childList: true, subtree: true, characterData: true, attributes: true});
-    } catch (e) {}
-  }
+    }
+    var mutationTimer = null;
+    var autoDetectTimer = null;
+    if (typeof MutationObserver === 'function' && document.body) {
+      try {
+        var observer = new MutationObserver(function (mutations) {
+          var relevant = false;
+          for (var i = 0; i < mutations.length; i++) {
+            var t = mutations[i].target;
+            if (!ui.host || (t !== ui.host && !ui.host.contains(t))) { relevant = true; break; }
+          }
+          if (!relevant) return;
+          if (!mutationTimer) {
+            mutationTimer = setTimeout(function () {
+              mutationTimer = null;
+              tick(false).catch(function () {});
+            }, 180);
+          }
+          if (!autoDetectTimer && (PRESET.autoSetup || Object.keys(cfg.sel).length > 0)) {
+            autoDetectTimer = setTimeout(function () {
+              autoDetectTimer = null;
+              if (Date.now() - lastAutoRunAt < 5000) return;
+              var broken = hasBrokenSelector();
+              if (broken || (PRESET.autoSetup && !hasCoreSetupComplete() && autoSetupRetries < 3)) {
+                autoSetupRetries++;
+                try { runAutoSetup(false); } catch (e) { log('Auto re-detect error: ' + (e && e.message)); }
+              }
+            }, 800);
+          }
+        });
+        observer.observe(document.body, {childList: true, subtree: true, characterData: true, attributes: true});
+      } catch (e) {}
+    }
+    setInterval(function () {
+      var normalizedCfgEx = normalizeExposureApiUrl(cfg.exposureApiUrl);
+      var pollUrl = isValidExposureUrl(normalizedCfgEx)
+        ? normalizedCfgEx
+        : (getTabRole() === 'game' && dashOrigin() ? dashOrigin() + '/api/exposure/live' : '');
+      if (pollUrl) {
+        pollExposureUrl(pollUrl);
+      }
+      tick(true).catch(function (e) { rt.running = false; log('Error: ' + (e && e.message)); });
+    }, 1000);
+  });
+
   var exposureFetchBlocked = false;
   function pollExposureUrl(pollUrl) {
     if (!pollUrl) return;
