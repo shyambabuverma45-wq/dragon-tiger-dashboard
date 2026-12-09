@@ -387,13 +387,21 @@ export class SetupBotController {
               status: 'ok',
               reason: 'Ready to start.',
             }
-          : {
-              step: 7,
-              key: 'control',
-              title: 'Start & Control',
-              status: 'pending',
-              reason: `Blocked at Step ${firstBlocker.step} (${firstBlocker.title}): ${firstBlocker.reason}`,
-            };
+          : authenticated
+            ? {
+                step: 7,
+                key: 'control',
+                title: 'Start & Control',
+                status: 'pending',
+                reason: `Blocked at Step ${firstBlocker.step} (${firstBlocker.title}): ${firstBlocker.reason}`,
+              }
+            : {
+                step: 7,
+                key: 'control',
+                title: 'Start & Control',
+                status: 'not_started',
+                reason: `Sign in at Step 1 to unlock Bot Control (${firstBlocker.reason})`,
+              };
 
     const hasExportOrBackup =
       backups.length > 0 ||
@@ -543,16 +551,23 @@ export class SetupBotController {
       ? 'चेतावनी: Cloud Run कंटेनर रीस्टार्ट होने पर लोकल SQLite फ़ाइल मिट सकती है। स्थायी स्टोरेज के लिए MYSQL_URL सेट करें।'
       : undefined;
 
-    const mysqlStatus = !mysqlConfigured
-      ? 'pending'
-      : mysqlOk
-        ? 'ok'
-        : 'pending';
+    const mysqlOptionalOk = !mysqlConfigured && dbOk && !sqliteFileOnCloudRun;
+    const mysqlStatus: 'ok' | 'pending' = mysqlOk || mysqlOptionalOk ? 'ok' : 'pending';
     const mysqlDetail = !mysqlConfigured
-      ? 'MYSQL_URL is not configured (using embedded SQLite locally).'
+      ? mysqlOptionalOk
+        ? 'Optional: MYSQL_URL not configured (using active embedded SQLite database).'
+        : sqliteFileOnCloudRun
+          ? 'MYSQL_URL is not configured (Cloud Run SQLite is ephemeral across restarts).'
+          : 'MYSQL_URL is not configured.'
       : mysqlOk
         ? 'MySQL connected; schema_migrations and app_secrets verified.'
         : `${this.mysqlHealth.error || 'MySQL connection failed'} (using SQLite local database fallback).`;
+    const mysqlInstruction =
+      mysqlOk || mysqlOptionalOk
+        ? undefined
+        : 'Set MYSQL_URL in your server environment to use persistent external MySQL.';
+
+    const wildcardOriginBlocked = !ctx.allowedOriginsConfigured && ctx.allowedOriginSummary === '*';
 
     return [
       {
@@ -578,9 +593,7 @@ export class SetupBotController {
         label: 'External MySQL Database',
         status: mysqlStatus,
         detail: mysqlDetail,
-        instruction: mysqlOk
-          ? undefined
-          : 'Set MYSQL_URL in your server environment to use persistent external MySQL.',
+        instruction: mysqlInstruction,
       },
       {
         key: 'encryption_key',
@@ -598,13 +611,17 @@ export class SetupBotController {
       {
         key: 'allowed_origin',
         label: 'Allowed Origins (CORS / CSRF)',
-        status: ctx.allowedOriginsConfigured ? 'ok' : 'pending',
+        status: wildcardOriginBlocked ? 'pending' : 'ok',
         detail: ctx.allowedOriginsConfigured
           ? `Configured: ${ctx.allowedOriginSummary}`
-          : 'ALLOWED_AGENT_ORIGINS is empty; only same-origin requests are accepted.',
+          : wildcardOriginBlocked
+            ? 'Wildcard "*" is ignored for security; only same-origin requests are accepted.'
+            : 'Strict same-origin mode active (cross-origin requests blocked; ALLOWED_AGENT_ORIGINS is optional).',
         instruction: ctx.allowedOriginsConfigured
           ? undefined
-          : 'Optionally set ALLOWED_AGENT_ORIGINS to a comma-separated list of HTTPS origins if hosting frontend separately.',
+          : wildcardOriginBlocked
+            ? 'Set ALLOWED_AGENT_ORIGINS to explicit HTTPS origins (not "*") or leave unset for same-origin mode.'
+            : undefined,
       },
       {
         key: 'session_security',

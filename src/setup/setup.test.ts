@@ -1102,4 +1102,98 @@ test('writable SQLite ignores non-64-hex SETUP_ENCRYPTION_KEY, uses auto-persist
   });
 });
 
+test('HTTPS same-origin SQLite deployment marks Step 9 green without optional MYSQL_URL/ALLOWED_AGENT_ORIGINS, while still flagging MySQL failure and wildcard origin', async () => {
+  const prevOrigins = process.env.ALLOWED_AGENT_ORIGINS;
+  await withRestoredEnv(async () => {
+    delete process.env.MYSQL_URL;
+    delete process.env.ALLOWED_AGENT_ORIGINS;
+    delete process.env.K_SERVICE;
+    delete process.env.K_REVISION;
+    process.env.NODE_ENV = 'production';
+    process.env.SETUP_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hbb-https-green-'));
+    const dbPath = path.join(tmpDir, 'setup-center.db');
+    let server: http.Server | null = null;
+    try {
+      const ctx = createAgentExpressApp({
+        workspaceRoot: process.cwd(),
+        setupDbPath: dbPath,
+        setupAllowLoopback: true,
+      });
+      ctx.setup.setSocketReady(true);
+      dbsToClose.push(ctx.setup.db);
+
+      server = http.createServer(ctx.app);
+      await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+      const addr = server.address() as {port: number};
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+      // Simulate Render/reverse-proxy HTTPS request before sign-in
+      const bootRes = await fetch(`${baseUrl}/api/setup/bootstrap`, {
+        headers: {'X-Forwarded-Proto': 'https'},
+      });
+      assert.equal(bootRes.status, 200);
+      const bootJson = (await bootRes.json()) as SetupBootstrapState;
+
+      const step7 = bootJson.steps.find((s) => s.step === 7);
+      const step9 = bootJson.steps.find((s) => s.step === 9);
+      assert.equal(step7?.status, 'not_started');
+      assert.equal(step9?.status, 'ok');
+      assert.equal(
+        bootJson.deploymentHealth.find((i) => i.key === 'database_mysql')?.status,
+        'ok'
+      );
+      assert.equal(
+        bootJson.deploymentHealth.find((i) => i.key === 'allowed_origin')?.status,
+        'ok'
+      );
+
+      // Configured MySQL failure must still flag database_mysql & Step 9 as pending
+      ctx.setup.controller.setMysqlHealth({
+        configured: true,
+        connected: false,
+        migrationsApplied: false,
+        error: 'connect ETIMEDOUT',
+      });
+      const failedMysqlBoot = await fetch(`${baseUrl}/api/setup/bootstrap`, {
+        headers: {'X-Forwarded-Proto': 'https'},
+      });
+      const failedMysqlJson = (await failedMysqlBoot.json()) as SetupBootstrapState;
+      assert.equal(
+        failedMysqlJson.deploymentHealth.find((i) => i.key === 'database_mysql')?.status,
+        'pending'
+      );
+      assert.equal(failedMysqlJson.steps.find((s) => s.step === 9)?.status, 'pending');
+
+      // Reset MySQL to unconfigured, set wildcard ALLOWED_AGENT_ORIGINS=* -> must flag pending
+      ctx.setup.controller.setMysqlHealth({
+        configured: false,
+        connected: false,
+        migrationsApplied: false,
+      });
+      process.env.ALLOWED_AGENT_ORIGINS = '*';
+      const wildcardBoot = await fetch(`${baseUrl}/api/setup/bootstrap`, {
+        headers: {'X-Forwarded-Proto': 'https'},
+      });
+      const wildcardJson = (await wildcardBoot.json()) as SetupBootstrapState;
+      assert.equal(
+        wildcardJson.deploymentHealth.find((i) => i.key === 'allowed_origin')?.status,
+        'pending'
+      );
+      assert.equal(wildcardJson.steps.find((s) => s.step === 9)?.status, 'pending');
+
+      ctx.setup.controller.dispose();
+    } finally {
+      if (prevOrigins === undefined) delete process.env.ALLOWED_AGENT_ORIGINS;
+      else process.env.ALLOWED_AGENT_ORIGINS = prevOrigins;
+      if (server) {
+        await new Promise<void>((resolve) => server!.close(() => resolve()));
+      }
+      for (const db of dbsToClose.splice(0)) db.close();
+      fs.rmSync(tmpDir, {recursive: true, force: true});
+    }
+  });
+});
+
 
