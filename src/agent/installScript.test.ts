@@ -199,5 +199,59 @@ test('personalized userscript prioritizes rt.win / window.opener over ui.frame a
   assert.ok(openerIdx < frameIdx, 'window.opener must be checked before ui.frame.contentWindow');
   assert.match(res.script, /function allTargets\(\)/);
   assert.match(res.script, /var connOk = !!\(dashOrigin\(\) && allTargets\(\)\.length > 0\);/);
+  assert.match(res.script, /\/\/ @grant\s+GM_xmlhttpRequest/);
+  assert.match(res.script, /unpickableOddsOnly = isOddsOnlyMode && \(k === 'dragon' \|\| k === 'tiger' \|\| k === 'tie'\)/);
+});
+
+test('userscript ignores video stream telemetry keys and CDN URLs while still detecting real odds & timers', () => {
+  const mod: {exports: Record<string, any>} = {exports: {}};
+  const fn = new Function('module', 'exports', BASE_SCRIPT);
+  fn(mod, mod.exports);
+  const core = mod.exports;
+
+  // Video stream metadata (bitrate/framerate/aspectRatio) must NOT trigger Odds only
+  const videoMeta = core.extractExposureFromPayload({
+    bitrate: 1500,
+    framerate: 25,
+    aspectRatio: '16:9',
+    playbackRate: 1.0,
+    multimedia: true,
+    resolution: '1280x720',
+  });
+  assert.equal(videoMeta.hasOddsKey, false);
+  assert.equal(videoMeta.hasOddsOnly, false);
+  assert.equal(videoMeta.hasTotals, false);
+
+  // Real odds & casino timer (atime) must be extracted accurately
+  const realOdds = core.extractExposureFromPayload({
+    mid: 'dt20_9911',
+    atime: 14,
+    t1: [
+      {nat: 'Dragon', b1: '1.95'},
+      {nat: 'Tiger', b1: '1.95'},
+      {nat: 'Tie', b1: '9.00'},
+    ],
+  });
+  assert.equal(realOdds.hasTotals, false);
+  assert.equal(realOdds.hasOddsOnly, true);
+  assert.equal(realOdds.timer, 14);
+  assert.equal(realOdds.roundId, 'dt20_9911');
+  assert.equal(realOdds.detectedOdds.Dragon, 1.95);
+  assert.equal(realOdds.detectedOdds.Tiger, 1.95);
+  assert.equal(realOdds.detectedOdds.Tie, 9);
+
+  // Video CDN URLs are filtered out of Network Probe; game API URLs are kept
+  assert.equal(
+    core.isIgnoredProbeUrl('wss://bintu-h5live-secure.nanocosmos.de/h5live/authstream/stream.mp4'),
+    true
+  );
+  assert.equal(
+    core.isIgnoredProbeUrl('https://bintu-h5live-cdn.nanocosmos.de/info'),
+    true
+  );
+  assert.equal(
+    core.isIgnoredProbeUrl('https://up365.pro/api/casino/dt20'),
+    false
+  );
 });
 

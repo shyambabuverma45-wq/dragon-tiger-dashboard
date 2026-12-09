@@ -6,6 +6,8 @@
 // @match        https://YOUR-SITE.example/*
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_xmlhttpRequest
+// @connect      *
 // @run-at       document-idle
 // @noframes
 // ==/UserScript==
@@ -1203,6 +1205,11 @@
     return out;
   }
 
+  function isIgnoredProbeUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+    return /nanocosmos\.de|bintu[-.]|h5live|authstream|cloudfront\.net.*\.(?:mp4|m3u8|ts|m4s)|\.(?:mp4|m3u8|ts|m4s|webm|mpd)(?:$|[?#])|google-analytics|googletagmanager|doubleclick|sentry\.io/i.test(rawUrl);
+  }
+
   function parseNetworkJson(raw) {
     if (raw && typeof raw === 'object') return raw;
     if (typeof raw !== 'string') return null;
@@ -1275,9 +1282,15 @@
       if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
       var v = payload[k];
       var kl = k.toLowerCase();
-      var isOddsKey = /odds|payout|rate|ratio|multi|^b\d+$|^l\d+$|^back|^lay/.test(kl);
+      var isMediaMetricKey = /bitrate|framerate|samplerate|audiorate|videorate|playbackrate|byterate|aspectratio|pixelratio|zoomratio|multimedia|multicast|codec|bandwidth|resolution/.test(kl);
+      var isOddsKey = !isMediaMetricKey && (
+        /(?:^|[_.\-])(odds|payout|multiplier|multi|back|lay|rate|ratio)(?:$|[_.\-\d])/.test(kl) ||
+        /(?:odds|payout|multiplier|winrate|payrate)$/.test(kl) ||
+        /(?:dragon|tiger|tie|bet|win|pay|side|runner).*(?:rate|ratio)$/.test(kl) ||
+        /^(?:b\d+|l\d+|back\d*|lay\d*)$/.test(kl)
+      );
       if (isOddsKey) acc.hasOddsKey = true;
-      var isPoolKey = /total|stake|pool|exposure|betamt|amount|volume|liability|totalexposure|marketexposure/.test(kl) && !isOddsKey;
+      var isPoolKey = !isMediaMetricKey && !isOddsKey && /total|stake|pool|exposure|betamt|amount|volume|liability|totalexposure|marketexposure/.test(kl);
       var num = (typeof v === 'number' && isFinite(v) && v >= 0) ? v : (typeof v === 'string' && isNumText(v) ? parseNum(v) : null);
 
       if (num != null) {
@@ -1287,10 +1300,10 @@
         else if (isOddsKey && /dragon/.test(kl) && num >= 1 && num <= 100 && acc.detectedOdds.Dragon == null) acc.detectedOdds.Dragon = num;
         else if (isOddsKey && /tiger/.test(kl) && num >= 1 && num <= 100 && acc.detectedOdds.Tiger == null) acc.detectedOdds.Tiger = num;
         else if (isOddsKey && /tie/.test(kl) && !/suited/.test(kl) && num >= 1 && num <= 100 && acc.detectedOdds.Tie == null) acc.detectedOdds.Tie = num;
-        else if (/^(timer|countdown|secondsleft|timeleft|time_remaining|remaintime|autotime)$/.test(kl) && acc.timer == null) acc.timer = Math.max(0, Math.floor(num));
-        else if (/^(balance|walletbalance|availablebalance|credits|funds)$/.test(kl) && acc.balance == null) acc.balance = num;
+        else if (/^(timer|countdown|secondsleft|seconds_left|timeleft|time_left|time_remaining|remaintime|remaintimer|autotime|atime|lefttime|left_time|bettime|bet_time)$/.test(kl) && acc.timer == null) acc.timer = Math.max(0, Math.floor(num));
+        else if (/^(balance|walletbalance|wallet_balance|availablebalance|available_balance|avail_bal|userbalance|user_balance|credits|funds)$/.test(kl) && acc.balance == null) acc.balance = num;
       }
-      if ((typeof v === 'string' || typeof v === 'number') && /^(roundid|round_id|mid|marketid|gameid|period|issue|drawid)$/.test(kl) && acc.roundId == null) {
+      if ((typeof v === 'string' || typeof v === 'number') && /^(roundid|round_id|roundno|round_no|mid|marketid|market_id|gameid|game_id|period|issue|drawid)$/.test(kl) && acc.roundId == null) {
         var rStr = String(v).trim();
         if (rStr) acc.roundId = rStr.slice(0, 40);
       }
@@ -1384,6 +1397,7 @@
     parseNetworkJson: parseNetworkJson,
     extractExposureFromPayload: extractExposureFromPayload,
     parseSharedExposure: parseSharedExposure,
+    isIgnoredProbeUrl: isIgnoredProbeUrl,
     findLoginForm: findLoginForm,
     cssPath: cssPath
   };
@@ -1526,11 +1540,16 @@
   }
 
   function addNetProbe(kind, rawUrl, ext) {
+    if (isIgnoredProbeUrl(rawUrl)) return;
     var mode = ext.hasTotals ? 'TOTALS_FOUND' : (ext.hasOddsOnly ? 'ODDS_ONLY' : 'META_ONLY');
     var src = safeProbeUrl(rawUrl) || kind;
+    var metaParts = [];
+    if (ext.timer != null) metaParts.push('timer=' + ext.timer);
+    if (ext.roundId != null) metaParts.push('round=' + ext.roundId);
+    if (ext.dragonCard || ext.tigerCard) metaParts.push('cards=yes');
     var summary = mode === 'TOTALS_FOUND'
       ? ('D=' + ext.dragonTotal + ', T=' + ext.tigerTotal)
-      : (mode === 'ODDS_ONLY' ? 'Odds only (no pool totals)' : ('timer=' + ext.timer));
+      : (mode === 'ODDS_ONLY' ? 'Odds only (no pool totals)' : (metaParts.join(', ') || 'meta'));
     var entry = kind + ' ' + src + ' -> ' + summary;
     rt.netProbes = rt.netProbes.filter(function (x) { return x !== entry; });
     rt.netProbes.unshift(entry);
@@ -1539,6 +1558,7 @@
 
   function recordNetworkPayload(raw, kind, rawUrl) {
     try {
+      if (isIgnoredProbeUrl(rawUrl)) return;
       var obj = parseNetworkJson(raw);
       if (!obj || typeof obj !== 'object') return;
       if (obj.source === 'HBB' || obj.source === 'HBB-DASH') return;
@@ -1551,7 +1571,7 @@
           rt.netFeed = Object.assign({ts: stamp}, ext);
         }
         addNetProbe(kind || 'NET', rawUrl || '', ext);
-      } else if (ext.hasOddsOnly || ext.timer != null || ext.dragonCard || ext.tigerCard) {
+      } else if (ext.hasOddsOnly || ext.timer != null || ext.dragonCard || ext.tigerCard || ext.roundId != null) {
         // Keep odds/timer/cards metadata separate so odds-only frames never wipe real totals
         rt.netMetaFeed = Object.assign({ts: stamp}, ext);
         addNetProbe(kind || 'NET', rawUrl || '', ext);
@@ -2281,7 +2301,7 @@
       var isOddsOnlyMode = Boolean((p && p.oddsOnlyDetected && !p.hasPoolTotals) || (lastAutoSetupReport && lastAutoSetupReport.oddsOnlyDetected && !(p && p.hasPoolTotals)));
       var missMain = [];
       ['timer', 'balance', 'dragon', 'tiger', 'tie'].forEach(function (k) {
-        var coveredByApi = Boolean(p && p.hasPoolTotals && (k === 'dragon' || k === 'tiger'));
+        var coveredByApi = Boolean(p && p.hasPoolTotals && (k === 'dragon' || k === 'tiger' || k === 'tie'));
         var unpickableOddsOnly = isOddsOnlyMode && (k === 'dragon' || k === 'tiger' || k === 'tie');
         if (!cfg.sel[k] && !coveredByApi && !unpickableOddsOnly) missMain.push({group: 'sel', key: k, label: k});
       });
@@ -2292,9 +2312,11 @@
         missMain.push({group: 'bet', key: 'amountInput', label: 'amountInput'});
       }
       var missSide = [];
-      SIDE_SPECS.forEach(function (sp) {
-        if (!cfg.sideSel[sp.key]) missSide.push({group: 'side', key: sp.key, label: sp.label});
-      });
+      if (!isOddsOnlyMode || (p && p.hasPoolTotals)) {
+        SIDE_SPECS.forEach(function (sp) {
+          if (!cfg.sideSel[sp.key]) missSide.push({group: 'side', key: sp.key, label: sp.label});
+        });
+      }
       var hasTotalsOk = Boolean(p && p.hasPoolTotals);
       var hasBetCtrlsOk = Boolean(cfg.bet.dragonBtn && cfg.bet.tigerBtn && (cfg.bet.amountInput || cfg.chips));
       var hasDashConnOk = Boolean(dashOrigin() && rt.msgs > 0);
@@ -2304,10 +2326,14 @@
         (hasBetCtrlsOk ? '✅' : '❌') + ' 2. Bet Controls (dragonBtn, tigerBtn &amp; chips/amount)<br>' +
         (hasDashConnOk ? '✅' : '⏳') + ' 3. Dashboard Bridge (' + (dashOrigin() || 'set Dashboard URL') + ')</div>';
       var oddsBanner = p && p.oddsOnlyDetected && !p.hasPoolTotals
-        ? '<div class="card warn" style="margin-bottom:6px"><b>Customer Page (Odds Only):</b> Total stakes for Dragon/Tiger are not on this page — do not Pick odds. Open your <b>Admin Exposure Panel</b> tab (set Role = Admin above), click <b>Use Dashboard Exposure API</b> below, or connect <b>HBBEmitter</b>.</div>'
+        ? '<div class="card warn" style="margin-bottom:6px"><b>Customer Page (Odds Only):</b> Total stakes for Dragon/Tiger/Tie are not on this page — do not Pick odds. Open your <b>Admin Exposure Panel</b> tab (set Role = Admin above), click <b>Use Dashboard Exposure API</b> below, or connect <b>HBBEmitter</b>.</div>'
         : '';
       if (!missMain.length && !missSide.length) {
-        mp.innerHTML = liveChecklist + oddsBanner + '<span class="ok">All Pickable selectors detected.</span>';
+        mp.innerHTML = liveChecklist + oddsBanner + '<span class="ok">' +
+          (isOddsOnlyMode && !hasTotalsOk
+            ? 'All Pickable bet controls &amp; selectors detected. (40 optional side-bet total selectors stay collapsed below.)'
+            : 'All Pickable selectors detected.') +
+          '</span>';
       } else {
         var mh = liveChecklist + oddsBanner + '<b>Missing selectors (Pick fallback)</b><div class="row" style="flex-wrap:wrap">';
         missMain.concat(missSide.slice(0, 12)).forEach(function (item) {
@@ -2376,7 +2402,7 @@
   function buildLiveAutoSetupSummary(p, sb) {
     var missingAll = [];
     ['timer', 'balance', 'dragon', 'tiger', 'tie'].forEach(function (k) {
-      var coveredByApi = p && p.hasPoolTotals && (k === 'dragon' || k === 'tiger');
+      var coveredByApi = p && p.hasPoolTotals && (k === 'dragon' || k === 'tiger' || k === 'tie');
       if (!cfg.sel[k] && !coveredByApi) missingAll.push(k);
     });
     ['dragonBtn', 'tigerBtn', 'tieBtn'].forEach(function (k) {
@@ -2459,15 +2485,16 @@
     for (i = 0; i < r.found.length; i++) lines.push('OK  ' + r.found[i].key + ' -> "' + r.found[i].preview + '" (' + r.found[i].why + ')');
     var missingAll = [];
     ['timer', 'balance', 'dragon', 'tiger', 'tie'].forEach(function (k) {
-      if (!cfg.sel[k] && !(p.hasPoolTotals && (k === 'dragon' || k === 'tiger'))) missingAll.push(k);
+      if (!cfg.sel[k] && !(p.hasPoolTotals && (k === 'dragon' || k === 'tiger' || k === 'tie'))) missingAll.push(k);
     });
     ['dragonBtn', 'tigerBtn', 'tieBtn'].forEach(function (k) {
       if (!cfg.bet[k]) missingAll.push(k);
     });
-    if ((p.oddsOnlyDetected || r.oddsOnlyDetected) && !p.hasPoolTotals) {
-      lines.push('NOTE: Customer page shows ODDS only (no Dragon/Tiger total stakes to Pick). Use HBBEmitter or Exposure API URL; Dry-Run Simulation can Start immediately.');
+    var isOddsOnlyReport = Boolean((p.oddsOnlyDetected || r.oddsOnlyDetected) && !p.hasPoolTotals);
+    if (isOddsOnlyReport) {
+      lines.push('NOTE: Customer page shows ODDS only (no Dragon/Tiger/Tie total stakes to Pick). Use Admin Tab Bridge, HBBEmitter, or Exposure API URL; Dry-Run Simulation can Start immediately.');
     }
-    missingAll.forEach(function (k) { lines.push('MISSING ' + k + (((p.oddsOnlyDetected || r.oddsOnlyDetected) && (k === 'dragon' || k === 'tiger')) ? ' -> needs HBBEmitter / Exposure API (not Pickable on customer page)' : ' -> use Pick')); });
+    missingAll.forEach(function (k) { lines.push('MISSING ' + k + ((isOddsOnlyReport && (k === 'dragon' || k === 'tiger' || k === 'tie')) ? ' -> needs HBBEmitter / Exposure API (not Pickable on customer page)' : ' -> use Pick')); });
     lines.push('Side bets detected: ' + sb.availableCount + '/' + sb.totalCount);
     lines.push(p.ok ? 'READ OK: timer ' + p.timer + 's, balance ' + p.balance + ', D ' + p.dragon + ', T ' + p.tiger + ', Tie ' + p.tie : 'Dry-Run Ready (missing DOM: ' + p.err.join(',') + ')');
     if (r.found.some(function (f) { return f.group === 'bet'; })) lines.push('NOTE: bet buttons were found but never test-clicked. Stay in Dry-Run and test LIVE with the smallest bet first.');
@@ -2578,16 +2605,46 @@
       observer.observe(document.body, {childList: true, subtree: true, characterData: true, attributes: true});
     } catch (e) {}
   }
+  var exposureFetchBlocked = false;
+  function pollExposureUrl(pollUrl) {
+    if (!pollUrl) return;
+    if (!exposureFetchBlocked && typeof fetch === 'function') {
+      fetch(pollUrl, {method: 'GET', cache: 'no-store'})
+        .then(function (r) { return r && r.ok ? r.json() : null; })
+        .then(function (j) { if (j) recordNetworkPayload(j, 'API', pollUrl); })
+        .catch(function () {
+          exposureFetchBlocked = true;
+          pollExposureWithGm(pollUrl);
+        });
+      return;
+    }
+    pollExposureWithGm(pollUrl);
+  }
+  function pollExposureWithGm(pollUrl) {
+    if (typeof GM_xmlhttpRequest !== 'function') return;
+    try {
+      GM_xmlhttpRequest({
+        method: 'GET',
+        url: pollUrl,
+        headers: {'Cache-Control': 'no-cache'},
+        onload: function (res) {
+          try {
+            if (res && res.status >= 200 && res.status < 300 && res.responseText) {
+              recordNetworkPayload(res.responseText, 'API', pollUrl);
+            }
+          } catch (e) {}
+        }
+      });
+    } catch (e) {}
+  }
+
   setInterval(function () {
     var normalizedCfgEx = normalizeExposureApiUrl(cfg.exposureApiUrl);
     var pollUrl = isValidExposureUrl(normalizedCfgEx)
       ? normalizedCfgEx
       : (getTabRole() === 'game' && dashOrigin() ? dashOrigin() + '/api/exposure/live' : '');
     if (pollUrl) {
-      fetch(pollUrl, {method: 'GET', cache: 'no-store'})
-        .then(function (r) { return r && r.ok ? r.json() : null; })
-        .then(function (j) { if (j) recordNetworkPayload(j, 'API', pollUrl); })
-        .catch(function () {});
+      pollExposureUrl(pollUrl);
     }
     tick(true).catch(function (e) { rt.running = false; log('Error: ' + (e && e.message)); });
   }, 1000);

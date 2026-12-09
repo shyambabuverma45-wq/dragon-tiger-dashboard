@@ -331,7 +331,7 @@ export function createLiveBridgePanel(
           const summaryLine = `Found ${rep.found.length} selectors · Side bets: ${rep.sideDetectedCount}/${rep.sideTotalCount} detected · Totals source: ${tSource} · read-ok: ${rep.readOk ? 'true' : 'false'}${snap.live.settingsSynced ? ' · Handshake synced' : ''}`;
           let pickHtml = '';
           if (isOddsOnly) {
-            const pickableMissing = missingItems.filter((m) => m !== 'dragon' && m !== 'tiger');
+            const pickableMissing = missingItems.filter((m) => m !== 'dragon' && m !== 'tiger' && m !== 'tie');
             const pickTagsHtml = pickableMissing
               .map((m) => `<span class="autosetup-missing-tag">Pick ${escapeHtml(m)}</span>`)
               .join('');
