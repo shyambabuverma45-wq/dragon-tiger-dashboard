@@ -217,6 +217,7 @@ export function createAgentExpressApp(opts?: {
   const exposureRelay = new ExposureRelayStore({
     dataDir: path.join(workspaceRoot, opts?.dataSubDir || '.agent-data'),
   });
+  setupController.setExternalExposureProvider(() => exposureRelay.getLivePayload());
 
   const app = express();
   app.set('trust proxy', true);
@@ -383,9 +384,11 @@ export function createAgentExpressApp(opts?: {
       res.status(400).json({ok: false, error: result.error});
       return;
     }
+    const live = exposureRelay.getLivePayload();
+    setupController.onExternalExposurePushed(live);
     res.json({
       ok: true,
-      live: exposureRelay.getLivePayload(),
+      live,
     });
   });
 

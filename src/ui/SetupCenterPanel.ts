@@ -5,11 +5,18 @@ import type {
   SetupStrategyRiskSettings,
   SetupUserRole,
 } from '../setup/types.ts';
+import type {SimulationSnapshot} from '../types.ts';
 import {DEFAULT_SITE_ORIGIN} from './AutoSetupCard.ts';
 import {SetupApiError, SetupClient} from './setupClient.ts';
 
+export interface SetupCenterPanelOptions {
+  onOpenLiveBridge?: (siteUrl?: string, openLinkedTab?: boolean) => void;
+  client?: SetupClient;
+}
+
 export interface SetupCenterController {
   onActivated: () => void;
+  updateLiveSnapshot: (snap: SimulationSnapshot) => void;
   dispose: () => void;
 }
 
@@ -20,6 +27,10 @@ function esc(value: unknown): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function isWafOrBlockError(text: string): boolean {
+  return /Cloudflare\/WAF|HTTP 403|datacenter IP|firewall block/i.test(text);
 }
 
 function statusBadgeMeta(status: SetupStepStatus): {label: string; cls: string} {
@@ -39,9 +50,13 @@ function formatNum(val: number | null): string {
   return val === null || !Number.isFinite(val) ? '—' : val.toLocaleString();
 }
 
-export function createSetupCenterPanel(container: HTMLElement): SetupCenterController {
-  const client = new SetupClient();
+export function createSetupCenterPanel(
+  container: HTMLElement,
+  opts?: SetupCenterPanelOptions
+): SetupCenterController {
+  const client = opts?.client ?? new SetupClient();
   let state: SetupBootstrapState | null = null;
+  let latestLiveSnap: SimulationSnapshot | null = null;
   let bannerMsg: {kind: 'ok' | 'err'; text: string} | null = null;
   let totpRequiredOnLogin = false;
   let pendingTotpSetup: {secret: string; otpauthUri: string} | null = null;
@@ -51,11 +66,69 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
   let confirmRestoreId: string | null = null;
   let busy = false;
   let initialized = false;
+  let lastPushedBridgeAt = 0;
+  let lastPushedBridgeSig = '';
 
   container.classList.add('setup-center-host');
 
   function setBanner(kind: 'ok' | 'err', text: string): void {
     bannerMsg = {kind, text};
+  }
+
+  function getBridgeState() {
+    const snap = latestLiveSnap;
+    const live = snap?.live;
+    const bridgeActive = Boolean(
+      live && live.connected && !live.stale && live.lastMessageAt !== null
+    );
+    const totalsSource =
+      live?.totalsSource ?? live?.autoSetupReport?.totalsSource ?? 'none';
+    const bridgeOddsOnly = Boolean(
+      bridgeActive &&
+        (live?.oddsOnlyDetected || live?.autoSetupReport?.oddsOnlyDetected) &&
+        totalsSource === 'none'
+    );
+    return {snap, live, bridgeActive, totalsSource, bridgeOddsOnly};
+  }
+
+  function maybeSyncBridgeExposureToServer(): void {
+    if (!state || !state.authenticated) return;
+    if (state.user?.role !== 'master_admin' && state.user?.role !== 'operator') return;
+    if (typeof client.pushExposure !== 'function') return;
+
+    const {snap, live, bridgeActive, totalsSource, bridgeOddsOnly} = getBridgeState();
+    if (!snap || !live || !bridgeActive || bridgeOddsOnly) return;
+    if (snap.mode !== 'LIVE') return;
+    if (totalsSource !== 'dom' && totalsSource !== 'emitter' && totalsSource !== 'exposure_api') {
+      return;
+    }
+
+    const dragonTotal = snap.playerStakes.Dragon;
+    const tigerTotal = snap.playerStakes.Tiger;
+    const tieTotal = snap.playerStakes.Tie;
+    if (!Number.isFinite(dragonTotal) || !Number.isFinite(tigerTotal)) return;
+
+    const timer =
+      snap.phase === 'BETTING' && snap.timeRemaining > 0 ? snap.timeRemaining : null;
+    const roundId = live.externalRoundId || 'LIVE';
+    const sig = `${roundId}:${dragonTotal}:${tigerTotal}:${tieTotal}:${timer ?? 'x'}`;
+    const now = Date.now();
+    if (sig === lastPushedBridgeSig && now - lastPushedBridgeAt < 4000) return;
+    if (now - lastPushedBridgeAt < 1000) return;
+
+    lastPushedBridgeSig = sig;
+    lastPushedBridgeAt = now;
+    void client
+      .pushExposure({
+        dragonTotal,
+        tigerTotal,
+        tieTotal,
+        roundId,
+        timer,
+      })
+      .catch(() => {
+        // Ignore transient network hiccups; polling/socket continues independently
+      });
   }
 
   async function runAction(
@@ -92,6 +165,7 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
         if (state) {
           state = {...state, liveStrip: strip};
           updateLiveStripDom();
+          updateBannerDom();
         }
       });
     } catch (err) {
@@ -106,8 +180,77 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
     stripEl.innerHTML = renderLiveStripInner(state);
   }
 
+  function updateBannerDom(): void {
+    const bannerHost = container.querySelector<HTMLElement>('[data-setup-banner]');
+    if (!bannerHost || !state) return;
+    bannerHost.innerHTML = renderBannerAndHandoffInner(state);
+  }
+
   function renderLiveStripInner(s: SetupBootstrapState): string {
     const l = s.liveStrip;
+    const {snap, live, bridgeActive, bridgeOddsOnly} = getBridgeState();
+    const isLiveBridgeMode = Boolean(bridgeActive && snap?.mode === 'LIVE');
+
+    const roundId =
+      l.dragonTotal !== null
+        ? l.roundId || '—'
+        : bridgeActive && live?.externalRoundId
+          ? live.externalRoundId
+          : l.roundId || '—';
+
+    const timerVal =
+      l.timer !== null
+        ? l.timer
+        : isLiveBridgeMode && snap && snap.phase === 'BETTING' && snap.timeRemaining > 0
+          ? snap.timeRemaining
+          : null;
+
+    const dragonTotal =
+      l.dragonTotal !== null
+        ? l.dragonTotal
+        : isLiveBridgeMode && snap && !bridgeOddsOnly
+          ? snap.playerStakes.Dragon
+          : null;
+
+    const tigerTotal =
+      l.tigerTotal !== null
+        ? l.tigerTotal
+        : isLiveBridgeMode && snap && !bridgeOddsOnly
+          ? snap.playerStakes.Tiger
+          : null;
+
+    const tieTotal =
+      l.tieTotal !== null
+        ? l.tieTotal
+        : isLiveBridgeMode && snap && !bridgeOddsOnly
+          ? snap.playerStakes.Tie
+          : null;
+
+    const balanceVal =
+      l.balance !== null
+        ? l.balance
+        : isLiveBridgeMode && snap
+          ? snap.botBalance
+          : null;
+
+    const rawNote = l.lastError || l.blockedReason || '';
+    const wafNote = isWafOrBlockError(rawNote);
+
+    let connCls = 'is-idle';
+    let connLabel = l.connection.toUpperCase();
+    if (l.connection === 'connected') {
+      connCls = 'is-ok';
+      connLabel = 'CONNECTED';
+    } else if (bridgeActive) {
+      connCls = bridgeOddsOnly ? 'is-pending' : 'is-ok';
+      connLabel = bridgeOddsOnly ? 'BRIDGE (ODDS-ONLY)' : 'BRIDGE CONNECTED';
+    } else if (wafNote) {
+      connCls = 'is-pending';
+      connLabel = 'WAF 403 · BRIDGE';
+    } else if (l.connection === 'error') {
+      connCls = 'is-failed';
+    }
+
     const runBadge = l.killed
       ? '<span class="setup-pill is-failed">KILLED</span>'
       : l.running
@@ -116,54 +259,89 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
     const modeBadge = l.dryRun
       ? '<span class="setup-pill is-pending">DRY RUN</span>'
       : '<span class="setup-pill is-failed">LIVE</span>';
-    const connCls =
-      l.connection === 'connected'
-        ? 'is-ok'
-        : l.connection === 'error'
-          ? 'is-failed'
-          : 'is-idle';
+
+    let noteHtml = '';
+    if (bridgeActive) {
+      const bridgeNote = bridgeOddsOnly
+        ? 'Browser Bridge connected (customer page shows odds only — connect Admin Tab or Exposure Relay API for pool totals).'
+        : snap?.mode === 'SIMULATION'
+          ? 'Browser Bridge connected. Switch dashboard mode to Live to stream real table totals into Setup Center.'
+          : 'Browser Bridge connected — live table totals streaming from your open gaming tab.';
+      noteHtml = `<p class="setup-strip-note">${esc(bridgeNote)}</p>`;
+    } else if (rawNote && !wafNote && !(bannerMsg && bannerMsg.text === rawNote)) {
+      noteHtml = `<p class="setup-strip-note">${esc(rawNote)}</p>`;
+    }
 
     return `
       <div class="setup-strip-grid">
         <div class="setup-strip-cell">
           <span class="setup-strip-label">Connection</span>
-          <span class="setup-pill ${connCls}">${esc(l.connection.toUpperCase())}</span>
+          <span class="setup-pill ${connCls}">${esc(connLabel)}</span>
         </div>
         <div class="setup-strip-cell">
           <span class="setup-strip-label">Round</span>
-          <strong>${esc(l.roundId || '—')}</strong>
+          <strong>${esc(roundId)}</strong>
         </div>
         <div class="setup-strip-cell">
           <span class="setup-strip-label">Timer</span>
-          <strong>${l.timer === null ? '—' : `${esc(l.timer)}s`}</strong>
+          <strong>${timerVal === null ? '—' : `${esc(timerVal)}s`}</strong>
         </div>
         <div class="setup-strip-cell">
           <span class="setup-strip-label">Dragon</span>
-          <strong>${esc(formatNum(l.dragonTotal))}</strong>
+          <strong>${esc(formatNum(dragonTotal))}</strong>
         </div>
         <div class="setup-strip-cell">
           <span class="setup-strip-label">Tiger</span>
-          <strong>${esc(formatNum(l.tigerTotal))}</strong>
+          <strong>${esc(formatNum(tigerTotal))}</strong>
         </div>
         <div class="setup-strip-cell">
           <span class="setup-strip-label">Tie</span>
-          <strong>${esc(formatNum(l.tieTotal))}</strong>
+          <strong>${esc(formatNum(tieTotal))}</strong>
         </div>
         <div class="setup-strip-cell">
           <span class="setup-strip-label">Balance</span>
-          <strong>${esc(formatNum(l.balance))}</strong>
+          <strong>${esc(formatNum(balanceVal))}</strong>
         </div>
         <div class="setup-strip-cell">
           <span class="setup-strip-label">State / Mode</span>
           <div class="setup-strip-badges">${runBadge} ${modeBadge}</div>
         </div>
       </div>
-      ${
-        l.lastError || l.blockedReason
-          ? `<p class="setup-strip-note">${esc(l.lastError || l.blockedReason || '')}</p>`
-          : ''
-      }
+      ${noteHtml}
     `;
+  }
+
+  function renderBannerAndHandoffInner(s: SetupBootstrapState): string {
+    const {bridgeActive} = getBridgeState();
+    const bannerText = bannerMsg?.text ?? '';
+    const bannerIsWaf = Boolean(bannerMsg && bannerMsg.kind === 'err' && isWafOrBlockError(bannerText));
+    const stripOrConnErr = s.liveStrip.lastError || s.connection.lastError || '';
+    const hasWafError = bannerIsWaf || isWafOrBlockError(stripOrConnErr);
+
+    const parts: string[] = [];
+
+    if (bannerMsg && !bannerIsWaf) {
+      parts.push(
+        `<div class="setup-banner ${bannerMsg.kind === 'ok' ? 'is-ok' : 'is-failed'}">${esc(bannerMsg.text)}</div>`
+      );
+    }
+
+    if (hasWafError && !bridgeActive) {
+      const displayMsg = bannerIsWaf ? bannerText : stripOrConnErr;
+      parts.push(`
+        <div class="setup-bridge-handoff" data-setup-handoff>
+          <div class="setup-bridge-handoff-title">Browser Bridge Required (Cloudflare / WAF HTTP 403)</div>
+          <p class="setup-bridge-handoff-msg">${esc(displayMsg)}</p>
+          <p class="setup-help-xs">Lowest-side auto-bet works directly through your browser tab: open the game site in a linked tab, let HBB read live Dragon/Tiger load, and auto-bet the lower-load side.</p>
+          <div class="setup-actions-row">
+            <button type="button" class="btn btn-accent btn-sm" data-action="open-live-linked-tab" ${busy ? 'disabled' : ''}>Open Game Site (Linked Tab)</button>
+            <button type="button" class="btn btn-outline btn-sm" data-action="open-live-bridge" ${busy ? 'disabled' : ''}>Userscript &amp; Exposure API (Live Tab)</button>
+          </div>
+        </div>
+      `);
+    }
+
+    return parts.join('');
   }
 
   function renderStepCardShell(
@@ -539,6 +717,7 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
         </div>
         <div class="setup-actions-row">
           <button type="submit" class="btn btn-accent" ${busy ? 'disabled' : ''}>Connect</button>
+          <button type="button" class="btn btn-outline" data-action="open-live-linked-tab" ${busy ? 'disabled' : ''}>Open via Browser Bridge (Linked Tab)</button>
           <button type="button" class="btn btn-outline" data-action="test-connection" ${busy ? 'disabled' : ''}>Test connection</button>
           <button type="button" class="btn btn-danger" data-action="disconnect-site" ${busy ? 'disabled' : ''}>Disconnect</button>
         </div>
@@ -1009,11 +1188,9 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
           ${renderLiveStripInner(s)}
         </div>
 
-        ${
-          bannerMsg
-            ? `<div class="setup-banner ${bannerMsg.kind === 'ok' ? 'is-ok' : 'is-failed'}">${esc(bannerMsg.text)}</div>`
-            : ''
-        }
+        <div data-setup-banner>
+          ${renderBannerAndHandoffInner(s)}
+        </div>
 
         ${
           s.authenticated && (s.user?.role === 'master_admin' || s.user?.role === 'operator')
@@ -1022,7 +1199,7 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
             <div class="setup-inline-bar">
               <div>
                 <strong>Quick Launch — Website Link Only (No House ID Needed)</strong>
-                <p class="setup-help">Paste your website URL to auto-connect, verify read-only totals, run self-test, and start auto-betting right away.</p>
+                <p class="setup-help">Paste your website URL to auto-connect, verify read-only totals, run self-test, and start auto-betting on the lowest-load side right away.</p>
               </div>
               <span class="setup-pill ${s.liveStrip.running ? 'is-ok' : 'is-idle'}">${s.liveStrip.running ? 'AUTO-BET ACTIVE' : 'READY'}</span>
             </div>
@@ -1048,6 +1225,7 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
                 <span>Live Auto-Bet (place real bets; uncheck for Dry Run)</span>
               </label>
               <button type="submit" class="btn btn-accent" ${busy ? 'disabled' : ''}>Connect &amp; Auto-Start Bot (No House ID Needed)</button>
+              <button type="button" class="btn btn-outline" data-action="open-live-linked-tab" ${busy ? 'disabled' : ''}>Open via Browser Bridge (Linked Tab)</button>
             </div>
           </form>
         `
@@ -1207,6 +1385,13 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
     } else if (action === 'cancel-restore') {
       confirmRestoreId = null;
       render();
+    } else if (action === 'open-live-linked-tab' || action === 'open-live-bridge') {
+      const quickUrl =
+        container.querySelector<HTMLInputElement>('[data-form="quick-start"] input[name="siteUrl"]')?.value?.trim() || '';
+      const step2Url =
+        container.querySelector<HTMLInputElement>('[data-form="connection"] input[name="siteUrl"]')?.value?.trim() || '';
+      const targetUrl = quickUrl || step2Url || state?.connection.siteUrl || DEFAULT_SITE_ORIGIN;
+      opts?.onOpenLiveBridge?.(targetUrl, action === 'open-live-linked-tab');
     }
   });
 
@@ -1444,6 +1629,12 @@ export function createSetupCenterPanel(container: HTMLElement): SetupCenterContr
       } else {
         void loadBootstrap();
       }
+    },
+    updateLiveSnapshot(snap: SimulationSnapshot) {
+      latestLiveSnap = snap;
+      updateLiveStripDom();
+      updateBannerDom();
+      maybeSyncBridgeExposureToServer();
     },
     dispose() {
       client.disconnectSocket();

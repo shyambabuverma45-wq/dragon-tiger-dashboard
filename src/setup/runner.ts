@@ -11,6 +11,7 @@ import {
   validateExternalUrl,
 } from './crypto.ts';
 import type {SetupDatabase} from './database.ts';
+import type {LiveExposurePayload} from '../agent/exposureRelay.ts';
 import {
   pollLiveSnapshotOnce,
   runReadOnlyAutoDiscovery,
@@ -131,6 +132,7 @@ export class SetupBotController {
   private lastLiveSampleAt = 0;
   private siteAuthToken = '';
   private siteCookie = '';
+  private externalExposureProvider: (() => LiveExposurePayload) | null = null;
 
   private liveStrip: LiveStatusStripState = {
     connection: 'disconnected',
@@ -189,13 +191,58 @@ export class SetupBotController {
     this.io = io;
   }
 
+  setExternalExposureProvider(provider: () => LiveExposurePayload): void {
+    this.externalExposureProvider = provider;
+  }
+
+  private getFreshExternalExposure(): LiveExposurePayload | null {
+    const payload = this.externalExposureProvider?.();
+    if (!payload || !payload.ok || !payload.hasTotals || payload.stale) return null;
+    if (payload.dragonTotal === null || payload.tigerTotal === null) return null;
+    return payload;
+  }
+
+  onExternalExposurePushed(payload: LiveExposurePayload): void {
+    if (!payload.ok || !payload.hasTotals || payload.dragonTotal === null || payload.tigerTotal === null) {
+      return;
+    }
+    this.liveStrip.roundId = payload.roundId || 'LIVE';
+    this.liveStrip.timer = payload.timer;
+    this.liveStrip.dragonTotal = payload.dragonTotal;
+    this.liveStrip.tigerTotal = payload.tigerTotal;
+    this.liveStrip.tieTotal = payload.tieTotal;
+    this.lastLiveSampleAt = payload.ts ?? Date.now();
+    if (this.liveStrip.connection === 'error' || this.liveStrip.connection === 'disconnected') {
+      this.liveStrip.connection = 'connected';
+    }
+    if (/HTTP 403|Cloudflare\/WAF|datacenter IP|Totals unavailable|Awaiting real pool totals/i.test(this.liveStrip.lastError)) {
+      this.liveStrip.lastError = '';
+    }
+    this.emitLiveUpdate();
+  }
+
   private emitLiveUpdate(): void {
     this.liveStrip.updatedAt = new Date().toISOString();
     this.io?.emit('setup:live_strip', this.liveStrip);
   }
 
   getLiveStrip(): LiveStatusStripState {
-    return {...this.liveStrip};
+    const strip = {...this.liveStrip};
+    const ext = this.getFreshExternalExposure();
+    if (ext && (strip.dragonTotal === null || strip.tigerTotal === null)) {
+      strip.roundId = ext.roundId || strip.roundId;
+      strip.timer = ext.timer;
+      strip.dragonTotal = ext.dragonTotal;
+      strip.tigerTotal = ext.tigerTotal;
+      strip.tieTotal = ext.tieTotal;
+      if (strip.connection !== 'connected') {
+        strip.connection = 'connected';
+      }
+      if (/HTTP 403|Cloudflare\/WAF|datacenter IP|Totals unavailable|Awaiting real pool totals/i.test(strip.lastError)) {
+        strip.lastError = '';
+      }
+    }
+    return strip;
   }
 
   getLastSelfTest(): SelfTestReport | null {
@@ -248,6 +295,8 @@ export class SetupBotController {
             reason: 'Sign in with Master Admin or Operator credentials.',
           };
 
+    const extExposure = this.getFreshExternalExposure();
+
     const step2: StepSummary =
       conn.status === 'connected'
         ? {
@@ -257,21 +306,29 @@ export class SetupBotController {
             status: 'ok',
             reason: `Connected to ${conn.siteUrl}.`,
           }
-        : conn.status === 'error'
+        : extExposure
           ? {
               step: 2,
               key: 'connection',
               title: 'Website Connection',
-              status: 'failed',
-              reason: conn.lastError || 'Connection test failed.',
+              status: 'ok',
+              reason: `Connected via Exposure Relay API (${conn.siteUrl || 'Browser Bridge'}).`,
             }
-          : {
-              step: 2,
-              key: 'connection',
-              title: 'Website Connection',
-              status: 'not_started',
-              reason: 'Enter website URL and house credentials, then Connect or Test connection.',
-            };
+          : conn.status === 'error'
+            ? {
+                step: 2,
+                key: 'connection',
+                title: 'Website Connection',
+                status: 'failed',
+                reason: conn.lastError || 'Connection test failed.',
+              }
+            : {
+                step: 2,
+                key: 'connection',
+                title: 'Website Connection',
+                status: 'not_started',
+                reason: 'Enter website URL and house credentials, then Connect or Test connection.',
+              };
 
     const step3: StepSummary =
       discovery.verified && discovery.totalsAvailable
@@ -282,21 +339,29 @@ export class SetupBotController {
             status: 'ok',
             reason: 'Read-only endpoints mapped and verified across 5 polls.',
           }
-        : discovery.pollSamples.length > 0 || (discovery.siteUrl && discovery.blockedReason)
+        : extExposure
           ? {
               step: 3,
               key: 'discovery',
               title: 'Auto Integration (Read-Only)',
-              status: discovery.totalsAvailable ? 'pending' : 'failed',
-              reason: discovery.blockedReason || 'Discovery verification did not pass.',
+              status: 'ok',
+              reason: `Live pool totals verified via Exposure Relay API (${extExposure.roundId || 'LIVE'}).`,
             }
-          : {
-              step: 3,
-              key: 'discovery',
-              title: 'Auto Integration (Read-Only)',
-              status: 'not_started',
-              reason: 'Run Auto-detect API or paste a request from your browser Network tab.',
-            };
+          : discovery.pollSamples.length > 0 || (discovery.siteUrl && discovery.blockedReason)
+            ? {
+                step: 3,
+                key: 'discovery',
+                title: 'Auto Integration (Read-Only)',
+                status: discovery.totalsAvailable ? 'pending' : 'failed',
+                reason: discovery.blockedReason || 'Discovery verification did not pass.',
+              }
+            : {
+                step: 3,
+                key: 'discovery',
+                title: 'Auto Integration (Read-Only)',
+                status: 'not_started',
+                reason: 'Run Auto-detect API or paste a request from your browser Network tab.',
+              };
 
     const limitConfirmed =
       bundle.updatedBy !== 'system' ||
@@ -1006,27 +1071,42 @@ export class SetupBotController {
       detail: this.db.ping() ? 'SQLite database responsive.' : 'SQLite ping failed.',
     });
 
+    const extExposure = this.getFreshExternalExposure();
+
     items.push({
       key: 'connection',
       label: 'Website Connection',
-      status: conn.status === 'connected' ? 'pass' : 'fail',
+      status: conn.status === 'connected' || Boolean(extExposure) ? 'pass' : 'fail',
       detail:
         conn.status === 'connected'
           ? `Connected to ${conn.siteUrl}`
-          : conn.lastError || 'Website connection is not verified yet (Step 2).',
+          : extExposure
+            ? `Connected via Exposure Relay API (/api/exposure/push)`
+            : conn.lastError || 'Website connection is not verified yet (Step 2).',
     });
 
     // Read-only live poll check (strictly places NO bet)
     let plannedSide: 'Dragon' | 'Tiger' | 'Tie' | null = null;
     let plannedAmount = 0;
 
-    if (discovery.verified && discovery.totalsAvailable) {
-      const snap = await pollLiveSnapshotOnce(discovery, {
-        allowLoopback: this.allowLoopbackForTest,
-        secrets,
-        siteAuthToken: this.siteAuthToken,
-        siteCookie: this.siteCookie,
-      });
+    if ((discovery.verified && discovery.totalsAvailable) || extExposure) {
+      const snap =
+        discovery.verified && discovery.totalsAvailable
+          ? await pollLiveSnapshotOnce(discovery, {
+              allowLoopback: this.allowLoopbackForTest,
+              secrets,
+              siteAuthToken: this.siteAuthToken,
+              siteCookie: this.siteCookie,
+            })
+          : {
+              ok: true,
+              roundId: extExposure!.roundId || 'LIVE',
+              timer: extExposure!.timer,
+              dragonTotal: extExposure!.dragonTotal,
+              tigerTotal: extExposure!.tigerTotal,
+              tieTotal: extExposure!.tieTotal,
+              balance: null,
+            };
       if (snap.ok && snap.dragonTotal !== null && snap.tigerTotal !== null) {
         this.liveStrip.roundId = snap.roundId;
         this.liveStrip.timer = snap.timer;
@@ -1295,7 +1375,7 @@ export class SetupBotController {
       housePassword: input.customerPassword,
       connectNow: true,
     });
-    if (!connRes.ok) {
+    if (!connRes.ok && !this.getFreshExternalExposure()) {
       return {
         ok: false,
         blockingStep: 2,
@@ -1304,30 +1384,32 @@ export class SetupBotController {
       };
     }
 
-    let disc = await this.runAutoDiscovery(actor, input.siteUrl);
-    if (
-      (!disc.verified || !disc.totalsAvailable) &&
-      disc.endpoints.loginUrl &&
-      input.customerUsername &&
-      input.customerPassword
-    ) {
-      const loggedIn = await this.trySiteLogin(
-        disc.endpoints.loginUrl,
-        input.customerUsername,
+    if (!this.getFreshExternalExposure()) {
+      let disc = await this.runAutoDiscovery(actor, input.siteUrl);
+      if (
+        (!disc.verified || !disc.totalsAvailable) &&
+        disc.endpoints.loginUrl &&
+        input.customerUsername &&
         input.customerPassword
-      );
-      if (loggedIn) {
-        disc = await this.runAutoDiscovery(actor, input.siteUrl);
+      ) {
+        const loggedIn = await this.trySiteLogin(
+          disc.endpoints.loginUrl,
+          input.customerUsername,
+          input.customerPassword
+        );
+        if (loggedIn) {
+          disc = await this.runAutoDiscovery(actor, input.siteUrl);
+        }
       }
-    }
 
-    if (!disc.verified || !disc.totalsAvailable) {
-      return {
-        ok: false,
-        blockingStep: 3,
-        error: disc.blockedReason || 'Could not verify totals endpoint on the website.',
-        started: false,
-      };
+      if (!disc.verified || !disc.totalsAvailable) {
+        return {
+          ok: false,
+          blockingStep: 3,
+          error: disc.blockedReason || 'Could not verify totals endpoint on the website.',
+          started: false,
+        };
+      }
     }
 
     const curBundle = this.db.getSettingsBundle();
@@ -1468,12 +1550,26 @@ export class SetupBotController {
     const discovery = this.db.getDiscovery();
     const secrets = this.db.getConnectionSecrets();
     const bundle = this.db.getSettingsBundle();
-    const snap = await pollLiveSnapshotOnce(discovery, {
+    let snap = await pollLiveSnapshotOnce(discovery, {
       allowLoopback: this.allowLoopbackForTest,
       secrets,
       siteAuthToken: this.siteAuthToken,
       siteCookie: this.siteCookie,
     });
+    if (!snap.ok || snap.dragonTotal === null || snap.tigerTotal === null) {
+      const extExposure = this.getFreshExternalExposure();
+      if (extExposure) {
+        snap = {
+          ok: true,
+          roundId: extExposure.roundId || 'LIVE',
+          timer: extExposure.timer,
+          dragonTotal: extExposure.dragonTotal,
+          tigerTotal: extExposure.tigerTotal,
+          tieTotal: extExposure.tieTotal,
+          balance: null,
+        };
+      }
+    }
     // STOP / KILL BOT may have been pressed while the poll was in flight.
     if (!this.liveStrip.running || this.liveStrip.killed) return;
 

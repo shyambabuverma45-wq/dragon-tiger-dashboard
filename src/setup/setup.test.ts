@@ -1243,5 +1243,127 @@ test('testSiteConnection sends browser-compatible headers and diagnoses Cloudfla
   });
 });
 
+test('/api/exposure/push hydrates SetupBotController after Cloudflare 403 and auto-bets the lowest-load side', async () => {
+  await withRestoredEnv(async () => {
+    delete process.env.MYSQL_URL;
+    process.env.SETUP_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+    const wafServer = http.createServer((_req, res) => {
+      res.writeHead(403, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'cf-mitigated': 'challenge',
+        server: 'cloudflare',
+      });
+      res.end('<html><title>Just a moment...</title></html>');
+    });
+    serversToClose.push(wafServer);
+    await new Promise<void>((resolve) => wafServer.listen(0, '127.0.0.1', resolve));
+    const wafAddr = wafServer.address() as {port: number};
+    const wafUrl = `http://127.0.0.1:${wafAddr.port}`;
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hbb-relay-bot-'));
+    const dbPath = path.join(tmpDir, 'setup-center.db');
+    let server: http.Server | null = null;
+    try {
+      const ctx = createAgentExpressApp({
+        workspaceRoot: process.cwd(),
+        setupDbPath: dbPath,
+        setupAllowLoopback: true,
+      });
+      dbsToClose.push(ctx.setup.db);
+
+      server = http.createServer(ctx.app);
+      await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+      const addr = server.address() as {port: number};
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+      // 1) Bootstrap Master Admin
+      const bootRes = await fetch(`${baseUrl}/api/setup/bootstrap`);
+      const bootJson = (await bootRes.json()) as SetupBootstrapState;
+      const setupAdminRes = await fetch(`${baseUrl}/api/setup/auth/bootstrap-admin`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'dt-setup-spa',
+          'X-CSRF-Token': bootJson.csrfToken,
+        },
+        body: JSON.stringify({
+          username: 'master_01',
+          password: 'StrongPassword!99',
+        }),
+      });
+      assert.equal(setupAdminRes.status, 201);
+
+      // 2) Direct server connection hits Cloudflare 403
+      const connFail = await ctx.setup.controller.saveAndTestConnection('master_01', {
+        siteUrl: wafUrl,
+        connectNow: true,
+      });
+      assert.equal(connFail.ok, false);
+      assert.match(connFail.error ?? '', /Cloudflare\/WAF/);
+
+      // 3) Push real website pool totals via /api/exposure/push using the ingest key
+      const ingestToken = ctx.exposureRelay.getIngestToken();
+      const pushRes = await fetch(`${baseUrl}/api/exposure/push`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-HBB-Exposure-Key': ingestToken,
+        },
+        body: JSON.stringify({
+          dragonTotal: 3125,
+          tigerTotal: 1725,
+          tieTotal: 725,
+          roundId: 'UP365-R88',
+          timer: 2,
+        }),
+      });
+      assert.equal(pushRes.status, 200);
+
+      // 4) Controller liveStrip & steps now reflect CONNECTED + real Tiger (lowest) vs Dragon
+      const strip = ctx.setup.controller.getLiveStrip();
+      assert.equal(strip.connection, 'connected');
+      assert.equal(strip.roundId, 'UP365-R88');
+      assert.equal(strip.dragonTotal, 3125);
+      assert.equal(strip.tigerTotal, 1725);
+      assert.equal(strip.tieTotal, 725);
+      assert.equal(strip.lastError, '');
+
+      // 5) Quick Start succeeds (using Step 4 preset 1000) & tick places Dry-Run bet on Tiger (lowest side = min(1400, 1000) = 1000)
+      const qs = await ctx.setup.controller.quickStartWithWebsite(
+        'master_01',
+        {siteUrl: wafUrl, betLimitPreset: '1000', liveAutoBet: false},
+        {
+          isHttps: true,
+          allowedOriginsConfigured: false,
+          allowedOriginSummary: '',
+          sessionSecureCookie: true,
+          rateLimitingActive: true,
+          webSocketReady: true,
+          backendVersion: '1.0.0',
+        }
+      );
+      assert.equal(qs.ok, true);
+      assert.equal(qs.started, true);
+
+      const audits = ctx.setup.db.listAuditLog(20);
+      const entryAudit = audits.find((a) => a.action === 'dry_run_entry');
+      assert.ok(entryAudit, 'Expected dry_run_entry audit log entry');
+      assert.match(entryAudit.detail, /Round UP365-R88: Tiger 1000/);
+
+      ctx.setup.controller.dispose();
+    } finally {
+      if (server) {
+        server.closeAllConnections?.();
+        await new Promise<void>((resolve) => server!.close(() => resolve()));
+      }
+      wafServer.closeAllConnections?.();
+      for (const db of dbsToClose.splice(0)) db.close();
+      fs.rmSync(tmpDir, {recursive: true, force: true});
+    }
+  });
+});
+
+
 
 

@@ -342,6 +342,28 @@ export class SetupClient {
     return this.request(`/steps/${step}/test`, {method: 'POST'});
   }
 
+  async pushExposure(payload: {
+    dragonTotal: number;
+    tigerTotal: number;
+    tieTotal?: number;
+    roundId?: string;
+    timer?: number | null;
+  }): Promise<{ok: boolean}> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'dt-setup-spa',
+    };
+    if (this.csrfToken) headers['X-CSRF-Token'] = this.csrfToken;
+    const res = await fetch(this.url('/api/exposure/push'), {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new SetupApiError(`Exposure push failed (HTTP ${res.status}).`, res.status);
+    return (await res.json()) as {ok: boolean};
+  }
+
   async downloadSettingsJson(): Promise<void> {
     const res = await fetch(this.url('/api/setup/export/settings'), {
       credentials: 'include',

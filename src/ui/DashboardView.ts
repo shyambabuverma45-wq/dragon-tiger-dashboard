@@ -248,7 +248,14 @@ export class DashboardView {
       this.tabPanels.set(id, panel);
     }
 
-    this.setupPanel = createSetupCenterPanel(this.tabPanels.get('setup')!);
+    this.setupPanel = createSetupCenterPanel(this.tabPanels.get('setup')!, {
+      onOpenLiveBridge: (siteUrl, openLinkedTab) => {
+        if (siteUrl) {
+          this.livePanel.focusSiteOrigin(siteUrl, openLinkedTab);
+        }
+        this.selectTab('live');
+      },
+    });
     this.settingsPanel = createSettingsPanel(this.tabPanels.get('settings')!, this.engine);
     this.auditLog = createAuditLog(this.tabPanels.get('audit')!);
     this.chartPanel = createChartPanel(this.tabPanels.get('history')!);
@@ -438,6 +445,7 @@ export class DashboardView {
     this.rtpPanel.update(snap);
     this.chartPanel.update(snap);
     this.livePanel.update(snap, effectiveDryRun);
+    this.setupPanel.updateLiveSnapshot(snap);
     this.learnPanel.update(snap);
     this.healthPanel.update(snap);
   }

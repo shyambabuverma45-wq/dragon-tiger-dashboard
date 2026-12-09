@@ -2182,7 +2182,8 @@
       if (loss >= S.maxDailyLoss) { rt.running = false; log('Daily loss limit reached: stopped'); render(); return; }
       if (rt.round.bets >= S.maxBetsPerRound) return;
       var players = {Dragon: Math.max(0, tot.Dragon - rt.round.own.Dragon), Tiger: Math.max(0, tot.Tiger - rt.round.own.Tiger), Tie: Math.max(0, tot.Tie - rt.round.own.Tie)};
-      var dec = decide(players, S, p.balance, S.maxBetPerRound - rt.round.spent);
+      var evalBal = rt.dryRun && p.balance < S.minBalance + S.betStep ? 10000 : p.balance;
+      var dec = decide(players, S, evalBal, S.maxBetPerRound - rt.round.spent);
       if (!dec) return;
       rt.busy = true;
       try {
@@ -2836,15 +2837,4 @@
       });
     } catch (e) {}
   }
-
-  setInterval(function () {
-    var normalizedCfgEx = normalizeExposureApiUrl(cfg.exposureApiUrl);
-    var pollUrl = isValidExposureUrl(normalizedCfgEx)
-      ? normalizedCfgEx
-      : (getTabRole() === 'game' && dashOrigin() ? dashOrigin() + '/api/exposure/live' : '');
-    if (pollUrl) {
-      pollExposureUrl(pollUrl);
-    }
-    tick(true).catch(function (e) { rt.running = false; log('Error: ' + (e && e.message)); });
-  }, 1000);
 })();

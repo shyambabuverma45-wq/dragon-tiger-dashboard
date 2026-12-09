@@ -2081,6 +2081,29 @@ body.ai-drawer-open {
   color: #fecaca;
 }
 
+.setup-bridge-handoff {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.1);
+  color: #fde68a;
+  font-size: 0.84rem;
+}
+
+.setup-bridge-handoff-title {
+  font-weight: 700;
+  color: #fef3c7;
+}
+
+.setup-bridge-handoff-msg {
+  margin: 0;
+  line-height: 1.45;
+  color: #fde68a;
+}
+
 .setup-quickstart-box {
   display: flex;
   flex-direction: column;

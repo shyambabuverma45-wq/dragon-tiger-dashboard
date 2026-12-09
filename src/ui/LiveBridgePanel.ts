@@ -14,6 +14,7 @@ import {createSettingTooltip, wireTooltips} from './Tooltip.ts';
 
 export interface LiveBridgeController {
   update: (snap: SimulationSnapshot, dryRunGuard: boolean) => void;
+  focusSiteOrigin: (origin: string, openLinkedTab?: boolean) => boolean;
   dispose: () => void;
 }
 
@@ -131,11 +132,8 @@ export function createLiveBridgePanel(
     return ok;
   };
 
-  lockOriginBtn.addEventListener('click', () => {
-    lockOrigin();
-  });
-  openSiteBtn.addEventListener('click', () => {
-    if (!lockOrigin()) return;
+  const openSiteTab = (): boolean => {
+    if (!lockOrigin()) return false;
     const normalized = normalizeOrigin(originInput.value);
     const opened = typeof window !== 'undefined' ? window.open(normalized, 'hbb_game_tab') : null;
     if (opened) {
@@ -143,11 +141,19 @@ export function createLiveBridgePanel(
       engine.pingLiveBridge();
       originStatus.textContent = `Opened ${normalized} in a linked tab and locked origin. Log in there to stream HBB data here.`;
       originStatus.className = 'panel-sub text-green';
-    } else {
-      originStatus.textContent =
-        'Popup blocked by browser. Allow popups for this dashboard or use HBB -> Dashboard -> Open in new tab from the game site.';
-      originStatus.className = 'panel-sub text-red';
+      return true;
     }
+    originStatus.textContent =
+      'Popup blocked by browser. Allow popups for this dashboard or use HBB -> Dashboard -> Open in new tab from the game site.';
+    originStatus.className = 'panel-sub text-red';
+    return false;
+  };
+
+  lockOriginBtn.addEventListener('click', () => {
+    lockOrigin();
+  });
+  openSiteBtn.addEventListener('click', () => {
+    openSiteTab();
   });
   originInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
@@ -377,6 +383,15 @@ export function createLiveBridgePanel(
       setupHealth.update(snap, dryRunGuard);
       statusText.textContent = snap.live.externalStatusText;
       switchLiveBtn.classList.toggle('hidden', snap.mode === 'LIVE');
+    },
+    focusSiteOrigin(origin: string, openLinkedTab = false): boolean {
+      const normalized = normalizeOrigin(origin);
+      if (!normalized) return false;
+      originInput.value = normalized;
+      if (!openLinkedTab) {
+        return lockOrigin();
+      }
+      return openSiteTab();
     },
     dispose() {
       wizard.dispose();
