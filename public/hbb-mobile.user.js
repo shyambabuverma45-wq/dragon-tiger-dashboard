@@ -358,13 +358,24 @@
 
     var nodes = collectCardNodes(el);
 
-    var attrNames = ['aria-label', 'title', 'alt'];
+    var attrNames = ['aria-label', 'title', 'alt', 'data-card', 'data-value'];
     for (var i = 0; i < nodes.length; i++) {
       for (var a = 0; a < attrNames.length; a++) {
         var val = getCardAttr(nodes[i], attrNames[a]);
         if (val) apply(parseCardText(val));
         if (rank != null && suit != null) return {rank: rank, suit: suit};
       }
+      var dRank = getCardAttr(nodes[i], 'data-rank');
+      if (dRank && rank == null) {
+        var rr = /^(1|11|12|13)$/.test(dRank.trim()) ? Number(dRank.trim()) : rankFromToken(dRank);
+        if (rr != null && rr >= 1 && rr <= 13) rank = rr;
+      }
+      var dSuit = getCardAttr(nodes[i], 'data-suit');
+      if (dSuit && suit == null) {
+        var su = dSuit.trim().toUpperCase();
+        suit = suitFromSymbolOrWord(dSuit) || SUIT_LETTER_MAP[su] || null;
+      }
+      if (rank != null && suit != null) return {rank: rank, suit: suit};
     }
 
     for (var j = 0; j < nodes.length; j++) {
@@ -388,6 +399,73 @@
 
     if (rank == null) return null;
     return suit != null ? {rank: rank, suit: suit} : {rank: rank};
+  }
+
+  function scanVisibleDealtCards(docsInput, ignoreRoot) {
+    var result = {dragonCard: null, tigerCard: null};
+    var docList = Array.isArray(docsInput) ? docsInput : (docsInput ? [docsInput] : []);
+    if (!docList.length) return result;
+
+    var candidates = [];
+    function isInsideIgnored(el) {
+      if (!el) return true;
+      if (ignoreRoot && typeof ignoreRoot.contains === 'function' && ignoreRoot.contains(el)) return true;
+      var cur = el;
+      for (var d = 0; cur && d < 6; d++, cur = cur.parentElement) {
+        var h = hintOf(cur);
+        if (/hbb-|card[-_]?back|face[-_]?back|backside|roadmap|history|trend|bead|stats|scoreboard/.test(h)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    for (var di = 0; di < docList.length; di++) {
+      var d = docList[di];
+      if (!d || !d.body || typeof d.body.querySelectorAll !== 'function') continue;
+      var els = [];
+      try {
+        els = d.body.querySelectorAll('img, [data-card], [data-rank], [class*="card"], [class*="Card"], [id*="card"], [id*="Card"]');
+      } catch (e) {
+        continue;
+      }
+      for (var ei = 0; ei < els.length; ei++) {
+        var el = els[ei];
+        if (!el || isInsideIgnored(el) || !isShown(el)) continue;
+        // Skip elements already nested inside a selected candidate element
+        var nested = false;
+        for (var ci = 0; ci < candidates.length; ci++) {
+          if (typeof candidates[ci].el.contains === 'function' && candidates[ci].el.contains(el)) {
+            nested = true;
+            break;
+          }
+        }
+        if (nested) continue;
+        var parsed = parseCard(el);
+        if (!parsed || parsed.rank == null) continue;
+        var sideHint = '';
+        var cur = el;
+        for (var up = 0; cur && up < 4; up++, cur = cur.parentElement) {
+          var meta = hintOf(cur) + ' ' + flat(cur.textContent).slice(0, 80).toLowerCase();
+          var hasD = /\b(?:dragon|d[-_]?card|card[-_]?1|c1)\b/.test(meta);
+          var hasT = /\b(?:tiger|t[-_]?card|card[-_]?2|c2)\b/.test(meta);
+          if (hasD && !hasT) { sideHint = 'dragon'; break; }
+          if (hasT && !hasD) { sideHint = 'tiger'; break; }
+        }
+        candidates.push({el: el, card: parsed, sideHint: sideHint});
+      }
+    }
+
+    var unhinted = [];
+    for (var k = 0; k < candidates.length; k++) {
+      var c = candidates[k];
+      if (c.sideHint === 'dragon' && !result.dragonCard) result.dragonCard = c.card;
+      else if (c.sideHint === 'tiger' && !result.tigerCard) result.tigerCard = c.card;
+      else if (!c.sideHint) unhinted.push(c.card);
+    }
+    if (!result.dragonCard && unhinted.length >= 1) result.dragonCard = unhinted.shift();
+    if (!result.tigerCard && unhinted.length >= 1) result.tigerCard = unhinted.shift();
+    return result;
   }
 
   var SIDE_BET_BASE_SPECS = [
@@ -1383,9 +1461,13 @@
       }
       if (typeof v === 'string' && /^(?:dragon.*card|dcard|c1|card1)$/.test(kl) && acc.dragonCard == null) {
         var dc = parseCardText(v); if (dc && dc.rank != null) acc.dragonCard = dc;
+      } else if (v && typeof v === 'object' && !Array.isArray(v) && /^(?:dragon.*card|dcard|c1|card1)$/.test(kl) && acc.dragonCard == null) {
+        var dco = parseCard(v); if (dco && dco.rank != null) acc.dragonCard = dco;
       }
       if (typeof v === 'string' && /^(?:tiger.*card|tcard|c2|card2)$/.test(kl) && acc.tigerCard == null) {
         var tc = parseCardText(v); if (tc && tc.rank != null) acc.tigerCard = tc;
+      } else if (v && typeof v === 'object' && !Array.isArray(v) && /^(?:tiger.*card|tcard|c2|card2)$/.test(kl) && acc.tigerCard == null) {
+        var tco = parseCard(v); if (tco && tco.rank != null) acc.tigerCard = tco;
       }
       if (typeof v === 'string' && (kl === 'cards' || kl === 'card') && v.indexOf(',') > -1 && acc.dragonCard == null && acc.tigerCard == null) {
         var cParts = v.split(',');
@@ -1394,11 +1476,15 @@
         if (dcs && dcs.rank != null) acc.dragonCard = dcs;
         if (tcs && tcs.rank != null) acc.tigerCard = tcs;
       }
-      if (Array.isArray(v) && (kl === 'cards' || kl === 'card') && v.length >= 2 && typeof v[0] === 'string' && typeof v[1] === 'string') {
-        var dca = parseCardText(v[0]);
-        var tca = parseCardText(v[1]);
-        if (acc.dragonCard == null && dca && dca.rank != null) acc.dragonCard = dca;
-        if (acc.tigerCard == null && tca && tca.rank != null) acc.tigerCard = tca;
+      if (Array.isArray(v) && (kl === 'cards' || kl === 'card') && v.length >= 1) {
+        if (acc.dragonCard == null) {
+          var dca = typeof v[0] === 'string' ? parseCardText(v[0]) : (v[0] && typeof v[0] === 'object' ? parseCard(v[0]) : null);
+          if (dca && dca.rank != null) acc.dragonCard = dca;
+        }
+        if (v.length >= 2 && acc.tigerCard == null) {
+          var tca = typeof v[1] === 'string' ? parseCardText(v[1]) : (v[1] && typeof v[1] === 'object' ? parseCard(v[1]) : null);
+          if (tca && tca.rank != null) acc.tigerCard = tca;
+        }
       }
       if (v && typeof v === 'object') {
         if ((kl === 'totals' || kl === 'pool' || kl === 'exposure' || kl === 'stakes' || kl === 'bets') && !Array.isArray(v)) {
@@ -1436,6 +1522,19 @@
     return {user: userEl, pass: pw, btn: btn};
   }
 
+  function normalizeSharedCard(raw) {
+    if (!raw) return null;
+    if (typeof raw === 'string') {
+      var pc = parseCardText(raw);
+      return pc && pc.rank != null ? pc : null;
+    }
+    if (typeof raw === 'object' && typeof raw.rank === 'number' && isFinite(raw.rank) && raw.rank >= 1 && raw.rank <= 13) {
+      var st = suitFromSymbolOrWord(raw.suit) || (typeof raw.suit === 'string' && SUIT_LETTER_MAP[raw.suit.trim().toUpperCase()]) || null;
+      return st ? {rank: raw.rank, suit: st} : {rank: raw.rank};
+    }
+    return null;
+  }
+
   function parseSharedExposure(raw, nowMs) {
     if (!raw) return null;
     var obj = raw;
@@ -1457,6 +1556,8 @@
       tieTotal: (tieVal != null && isFinite(tieVal) && tieVal >= 0) ? tieVal : 0,
       roundId: obj.roundId ? String(obj.roundId).slice(0, 48) : null,
       timer: (typeof obj.timer === 'number' && isFinite(obj.timer) && obj.timer >= 0) ? Math.floor(obj.timer) : null,
+      dragonCard: normalizeSharedCard(obj.dragonCard),
+      tigerCard: normalizeSharedCard(obj.tigerCard),
       sourceOrigin: obj.sourceOrigin ? String(obj.sourceOrigin).slice(0, 120) : '',
       hasTotals: true
     };
@@ -1467,6 +1568,7 @@
     parseBalanceText: parseBalanceText,
     parseTimer: parseTimer,
     parseCard: parseCard,
+    scanVisibleDealtCards: scanVisibleDealtCards,
     parsePayout: parsePayout,
     decide: decide,
     sanitizeSettings: sanitizeSettings,
@@ -1856,6 +1958,11 @@
     out.roundRaw = txt('roundId');
     out.dragonCard = cfg.sel.dragonCard ? parseCard(q(cfg.sel.dragonCard)) : null;
     out.tigerCard = cfg.sel.tigerCard ? parseCard(q(cfg.sel.tigerCard)) : null;
+    if (!out.dragonCard || !out.tigerCard) {
+      var scanned = scanVisibleDealtCards(getAccessibleDocs(), ui && ui.host);
+      if (!out.dragonCard && scanned.dragonCard) out.dragonCard = scanned.dragonCard;
+      if (!out.tigerCard && scanned.tigerCard) out.tigerCard = scanned.tigerCard;
+    }
 
     if (em && em.hasTotals) {
       out.totalsSource = 'emitter';
@@ -2001,6 +2108,22 @@
     }
     else if (d.type === 'start') { if (!rt.killed) { rt.running = true; log('START from dashboard'); } else log('START ignored: killed'); }
     else if (d.type === 'stop') { rt.running = false; log('STOP from dashboard'); }
+    else if (d.type === 'dryRun') {
+      if (d.dryRun) {
+        rt.dryRun = true;
+        log('Dry-Run ON (from dashboard)');
+      } else {
+        var pDash = readPage();
+        var hasBetCtrls = !!(cfg.bet.dragonBtn && cfg.bet.tigerBtn && (cfg.bet.amountInput || cfg.chips));
+        if (!rt.killed && getTabRole() !== 'admin' && pDash.hasPoolTotals && hasBetCtrls) {
+          rt.dryRun = false;
+          log('Dry-Run OFF (LIVE armed from dashboard)');
+        } else {
+          rt.dryRun = true;
+          log('LIVE toggle ignored: requires pool totals and bet controls');
+        }
+      }
+    }
     else if (d.type === 'kill') { kill('dashboard'); }
     render();
   });
@@ -2013,26 +2136,78 @@
     el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true}));
   }
   function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
-  async function placeLive(side, amount) {
-    var btn = q(cfg.bet[side.toLowerCase() + 'Btn']), confirm = cfg.bet.confirmBtn ? q(cfg.bet.confirmBtn) : null;
-    if (!btn) throw new Error('side button missing');
-    if (cfg.bet.confirmBtn && !confirm) throw new Error('confirm button missing');
-    var input = q(cfg.bet.amountInput);
-    if (input) setInput(input, amount);
-    else {
-      var chips; try { chips = JSON.parse(cfg.chips || '{}'); } catch (e) { chips = {}; }
-      var vals = Object.keys(chips).map(Number).filter(function (n) { return n > 0; }).sort(function (a, b) { return b - a; });
-      if (!vals.length) throw new Error('no amount input or chips configured');
-      var left = amount, clicks = 0;
-      for (var i = 0; i < vals.length; i++) {
-        var chip = q(chips[vals[i]]);
-        if (!chip) throw new Error('chip ' + vals[i] + ' missing');
-        while (left >= vals[i] - 1e-9 && clicks < 60) { chip.click(); left -= vals[i]; clicks++; await wait(60); }
+  function findDynamicStakeInput() {
+    var docs = getAccessibleDocs();
+    for (var di = 0; di < docs.length; di++) {
+      var list = docs[di].querySelectorAll('input');
+      for (var ii = 0; ii < list.length; ii++) {
+        var e = list[ii];
+        if (!isShown(e)) continue;
+        var ty = (e.getAttribute('type') || 'text').toLowerCase();
+        if (!/^(number|tel|text)$/.test(ty)) continue;
+        var meta = (hintOf(e) + ' ' + hintOf(e.parentElement) + ' ' + (e.getAttribute('placeholder') || '').toLowerCase()).trim();
+        if (/\b(user|username|pass|password|login|email|search|promo|coupon)\b/.test(meta)) continue;
+        if (/amount|stake|bet|wager|betslip|place/.test(meta) || ty === 'number') return e;
       }
-      if (left > 1e-9 || clicks >= 60) throw new Error('cannot compose amount ' + amount + ' from chips');
     }
-    await wait(120); btn.click();
-    if (confirm) { await wait(150); confirm.click(); }
+    return null;
+  }
+  function findDynamicConfirmBtn() {
+    var docs = getAccessibleDocs();
+    for (var di = 0; di < docs.length; di++) {
+      var btns = docs[di].querySelectorAll('button,[role=button],input[type=button],input[type=submit]');
+      for (var bi = 0; bi < btns.length; bi++) {
+        var b = btns[bi];
+        if (isShown(b) && /^(confirm( bet)?|place bet|bet now|confirm & bet|confirm and bet|submit bet)$/i.test(flat(b.textContent || b.value))) {
+          return b;
+        }
+      }
+    }
+    return null;
+  }
+  async function fillAmountOrChips(amount) {
+    var input = q(cfg.bet.amountInput);
+    if (input) { setInput(input, amount); return true; }
+    var chips; try { chips = JSON.parse(cfg.chips || '{}'); } catch (e) { chips = {}; }
+    var vals = Object.keys(chips).map(Number).filter(function (n) { return n > 0; }).sort(function (a, b) { return b - a; });
+    if (!vals.length) return false;
+    var left = amount, clicks = 0;
+    for (var i = 0; i < vals.length; i++) {
+      var chip = q(chips[vals[i]]);
+      if (!chip) throw new Error('chip ' + vals[i] + ' missing');
+      while (left >= vals[i] - 1e-9 && clicks < 60) { chip.click(); left -= vals[i]; clicks++; await wait(60); }
+    }
+    if (left > 1e-9 || clicks >= 60) throw new Error('cannot compose amount ' + amount + ' from chips');
+    return true;
+  }
+  async function placeLive(side, amount) {
+    var btn = q(cfg.bet[side.toLowerCase() + 'Btn']);
+    if (!btn) throw new Error('side button missing');
+    var hasAmountBefore = !!q(cfg.bet.amountInput);
+    var hasChipsBefore = false;
+    if (!hasAmountBefore) {
+      try { hasChipsBefore = Object.keys(JSON.parse(cfg.chips || '{}')).length > 0; } catch (e) {}
+    }
+    if (hasAmountBefore || hasChipsBefore) {
+      var confirmBefore = cfg.bet.confirmBtn ? q(cfg.bet.confirmBtn) : null;
+      if (cfg.bet.confirmBtn && !confirmBefore) throw new Error('confirm button missing');
+      await fillAmountOrChips(amount);
+      await wait(120); btn.click();
+      if (confirmBefore) { await wait(150); confirmBefore.click(); }
+      return;
+    }
+    // Exchange betslips mount stake input + confirm button only after clicking Dragon/Tiger
+    btn.click();
+    await wait(180);
+    var filled = await fillAmountOrChips(amount);
+    if (!filled) {
+      var dynInput = findDynamicStakeInput();
+      if (dynInput) { setInput(dynInput, amount); filled = true; }
+    }
+    if (!filled) throw new Error('no amount input or chips configured');
+    var confirmDynamic = cfg.bet.confirmBtn ? q(cfg.bet.confirmBtn) : findDynamicConfirmBtn();
+    if (cfg.bet.confirmBtn && !confirmDynamic) throw new Error('confirm button missing');
+    if (confirmDynamic) { await wait(120); confirmDynamic.click(); }
   }
 
   async function tick(isPeriodic) {
@@ -2049,6 +2224,8 @@
           tieTotal: p.tie || 0,
           roundId: p.roundRaw ? String(p.roundRaw).trim().slice(0, 48) : null,
           timer: p.timer,
+          dragonCard: p.dragonCard || null,
+          tigerCard: p.tigerCard || null,
           sourceOrigin: location.origin
         };
         sharedExposure(false, pubPayload);

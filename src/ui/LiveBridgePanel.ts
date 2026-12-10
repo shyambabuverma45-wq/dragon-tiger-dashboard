@@ -174,9 +174,16 @@ export function createLiveBridgePanel(
           danger: true,
         });
         if (!confirmed) return;
+        const ok = engine.setLiveDryRun(false);
         onSetDryRunGuard(false);
-        showMsg('Dry-Run turned OFF. Red LIVE banner is active.', false);
+        showMsg(
+          ok
+            ? 'Dry-Run turned OFF. Red LIVE banner is active.'
+            : 'Real totals unavailable yet (Odds-Only). Engine stays in Dry-Run until pool totals connect.',
+          !ok
+        );
       } else {
+        engine.setLiveDryRun(true);
         onSetDryRunGuard(true);
         showMsg('Dry-Run re-enabled (safe mode).', false);
       }

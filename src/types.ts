@@ -11,7 +11,7 @@ export type Suit = '♠' | '♥' | '♦' | '♣';
 export interface PlayingCard {
   rank: number; // 1 (Ace) .. 13 (King)
   label: string; // 'A', '2'..'10', 'J', 'Q', 'K'
-  suit: Suit;
+  suit: Suit | '';
 }
 
 export interface PayoutMultipliers {
@@ -335,6 +335,7 @@ export interface LiveConnectionState {
   oddsOnlyDetected?: boolean;
   lastPongAt?: number | null;
   lastPingLatencyMs?: number | null;
+  viaPostMessage?: boolean;
 }
 
 export interface LiveWizardTelemetry {

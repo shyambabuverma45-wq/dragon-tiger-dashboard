@@ -285,3 +285,59 @@ test('StakeTable and CardReveal show which side has Highest Bet and Lowest Bet i
     cleanup();
   }
 });
+
+test('CardReveal & Engine: renders suitless live cards, ingests Exposure API snapshots, and allows LIVE Dry-Run toggle at 0 balance', () => {
+  const {cleanup, container} = setupDom();
+  try {
+    const controller = createCardReveal(container);
+    const engine = new DragonTigerEngine();
+    engine.setMode('LIVE');
+
+    const ingested = engine.ingestExposureApiSnapshot({
+      ok: true,
+      hasTotals: true,
+      updatedAt: Date.now(),
+      roundId: 'API-901',
+      timer: 7,
+      balance: 0,
+      dragonTotal: 1400,
+      tigerTotal: 3100,
+      tieTotal: 50,
+      dragonCard: {rank: 11},
+      tigerCard: '5♠',
+    });
+    assert.equal(ingested, true);
+
+    let snap = engine.getSnapshot();
+    assert.equal(snap.live.viaPostMessage, false);
+    assert.equal(snap.live.totalsSource, 'exposure_api');
+    assert.equal(snap.lowBalanceHalted, true);
+    assert.equal(snap.liveCards.dragon?.rank, 11);
+    assert.equal(snap.liveCards.dragon?.label, 'J');
+    assert.equal(snap.liveCards.dragon?.suit, '');
+    assert.equal(snap.liveCards.tiger?.rank, 5);
+    assert.equal(snap.liveCards.tiger?.suit, '♠');
+
+    // LIVE Dry-Run can toggle bot ON even at 0 balance (observer mode)
+    engine.setBotEnabled(true);
+    snap = engine.getSnapshot();
+    assert.equal(snap.botEnabled, true);
+    assert.equal(snap.botStatusKind, 'active');
+
+    // Disabling Dry-Run still locks real-money execution when lowBalanceHalted is true
+    engine.setBotEnabled(false);
+    engine.setLiveDryRun(false);
+    engine.setBotEnabled(true);
+    assert.equal(engine.getSnapshot().botEnabled, false);
+
+    controller.update(snap);
+    const dragonSlot = container.querySelector<HTMLElement>('[data-slot="Dragon"]')!;
+    const tigerSlot = container.querySelector<HTMLElement>('[data-slot="Tiger"]')!;
+    assert.match(dragonSlot.className, /is-flipped/);
+    assert.match(dragonSlot.className, /card-winner/);
+    assert.equal(dragonSlot.querySelector('[data-rank]')?.textContent, 'J');
+    assert.equal(tigerSlot.querySelector('[data-rank]')?.textContent, '5');
+  } finally {
+    cleanup();
+  }
+});

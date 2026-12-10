@@ -1239,6 +1239,26 @@ export async function startAgentServer(port?: number): Promise<void> {
         server: {middlewareMode: true, hmr: false, ws: false},
         appType: 'spa',
       });
+      app.get('/@vite/client', async (_req, res, next) => {
+        try {
+          const transformed = await vite.transformRequest('/@vite/client');
+          if (transformed?.code) {
+            const safeCode = transformed.code.replace(
+              'transport.connect(createHMRHandler(handleMessage));',
+              '/* HMR WebSocket disabled */'
+            );
+            res
+              .status(200)
+              .setHeader('Content-Type', 'application/javascript; charset=utf-8')
+              .setHeader('Cache-Control', 'no-cache')
+              .send(safeCode);
+            return;
+          }
+        } catch {
+          // Fall through to Vite middlewares
+        }
+        next();
+      });
       app.use(vite.middlewares);
     } catch (err) {
       console.error('Vite dev middleware warning:', err instanceof Error ? err.message : String(err));

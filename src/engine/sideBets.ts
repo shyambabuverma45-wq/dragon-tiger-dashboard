@@ -114,7 +114,7 @@ export function sideBetOutcome(
   tiger: PlayingCard
 ): SideBetOutcome {
   if (key === 'SuitedTie') {
-    return dragon.rank === tiger.rank && dragon.suit === tiger.suit
+    return dragon.rank === tiger.rank && dragon.suit !== '' && dragon.suit === tiger.suit
       ? 'win'
       : 'lose';
   }
@@ -134,8 +134,10 @@ export function sideBetOutcome(
     case 'Even':
       return card.rank % 2 === 0 ? 'win' : 'lose';
     case 'Red':
+      if (!card.suit) return 'lose';
       return isRed(card) ? 'win' : 'lose';
     case 'Black':
+      if (!card.suit) return 'lose';
       return isRed(card) ? 'lose' : 'win';
     default:
       return 'lose';

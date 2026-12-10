@@ -348,6 +348,8 @@ export class SetupClient {
     tieTotal?: number;
     roundId?: string;
     timer?: number | null;
+    dragonCard?: unknown;
+    tigerCard?: unknown;
   }): Promise<{ok: boolean}> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',

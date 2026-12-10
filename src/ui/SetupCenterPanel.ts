@@ -16,6 +16,7 @@ export interface SetupCenterPanelOptions {
 
 export interface SetupCenterController {
   onActivated: () => void;
+  ensureInitialized: () => void;
   updateLiveSnapshot: (snap: SimulationSnapshot) => void;
   dispose: () => void;
 }
@@ -99,6 +100,9 @@ export function createSetupCenterPanel(
     const {snap, live, bridgeActive, totalsSource, bridgeOddsOnly} = getBridgeState();
     if (!snap || !live || !bridgeActive || bridgeOddsOnly) return;
     if (snap.mode !== 'LIVE') return;
+    if (totalsSource === 'exposure_api' && !live.viaPostMessage) {
+      return;
+    }
     if (totalsSource !== 'dom' && totalsSource !== 'emitter' && totalsSource !== 'exposure_api') {
       return;
     }
@@ -111,7 +115,11 @@ export function createSetupCenterPanel(
     const timer =
       snap.phase === 'BETTING' && snap.timeRemaining > 0 ? snap.timeRemaining : null;
     const roundId = live.externalRoundId || 'LIVE';
-    const sig = `${roundId}:${dragonTotal}:${tigerTotal}:${tieTotal}:${timer ?? 'x'}`;
+    const dCard = snap.liveCards.dragon;
+    const tCard = snap.liveCards.tiger;
+    const dSig = dCard ? `${dCard.rank}${dCard.suit}` : '';
+    const tSig = tCard ? `${tCard.rank}${tCard.suit}` : '';
+    const sig = `${roundId}:${dragonTotal}:${tigerTotal}:${tieTotal}:${timer ?? 'x'}:${dSig}:${tSig}`;
     const now = Date.now();
     if (sig === lastPushedBridgeSig && now - lastPushedBridgeAt < 4000) return;
     if (now - lastPushedBridgeAt < 1000) return;
@@ -125,6 +133,8 @@ export function createSetupCenterPanel(
         tieTotal,
         roundId,
         timer,
+        ...(dCard ? {dragonCard: {rank: dCard.rank, suit: dCard.suit}} : {}),
+        ...(tCard ? {tigerCard: {rank: tCard.rank, suit: tCard.suit}} : {}),
       })
       .catch(() => {
         // Ignore transient network hiccups; polling/socket continues independently
@@ -1625,8 +1635,12 @@ export function createSetupCenterPanel(
     onActivated() {
       if (!initialized) {
         initialized = true;
-        void loadBootstrap();
-      } else {
+      }
+      void loadBootstrap();
+    },
+    ensureInitialized() {
+      if (!initialized) {
+        initialized = true;
         void loadBootstrap();
       }
     },

@@ -74,7 +74,8 @@ export function createControlStrip(
   return {
     update(snap: SimulationSnapshot) {
       const isLive = snap.mode === 'LIVE';
-      const locked = snap.dailyLossLimitHit || snap.lowBalanceHalted;
+      const locked =
+        snap.dailyLossLimitHit || (snap.lowBalanceHalted && !(isLive && snap.live.dryRun));
 
       botToggleBtn.classList.toggle('is-on', snap.botEnabled);
       botToggleBtn.setAttribute('aria-pressed', String(snap.botEnabled));

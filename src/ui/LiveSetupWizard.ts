@@ -1557,6 +1557,7 @@ export function createLiveSetupWizard(
         return;
       }
       const starterCap = engine.armLiveStarterCap();
+      engine.setLiveDryRun(false);
       onSetDryRunGuard(false);
       engine.setMode('LIVE');
       engine.setBotEnabled(true);
@@ -1570,6 +1571,7 @@ export function createLiveSetupWizard(
 
   killBtn.addEventListener('click', () => {
     engine.killBot();
+    engine.setLiveDryRun(true);
     onSetDryRunGuard(true);
     showBox(launchMsg, 'KILL BOT लागू — बॉट तुरंत रोक दिया गया और Dry-Run सुरक्षित है।', true);
   });

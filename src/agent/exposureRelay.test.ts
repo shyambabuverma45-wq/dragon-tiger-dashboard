@@ -125,6 +125,8 @@ test('Exposure Relay HTTP API enforces auth on POST /api/exposure/push, hides to
         tieTotal: 450,
         roundId: 'UP-881',
         timer: 10,
+        dragonCard: {rank: 12, suit: '♥'},
+        tigerCard: {rank: 8, suit: ''},
       }),
     });
     assert.equal(keyPush.status, 200);
@@ -137,11 +139,15 @@ test('Exposure Relay HTTP API enforces auth on POST /api/exposure/push, hides to
       dragonTotal: number;
       tigerTotal: number;
       roundId: string;
+      dragonCard?: {rank: number; suit?: string};
+      tigerCard?: {rank: number; suit?: string};
     };
     assert.equal(liveAfterJson.hasTotals, true);
     assert.equal(liveAfterJson.dragonTotal, 14500);
     assert.equal(liveAfterJson.tigerTotal, 9200);
     assert.equal(liveAfterJson.roundId, 'UP-881');
+    assert.deepEqual(liveAfterJson.dragonCard, {rank: 12, suit: '♥'});
+    assert.deepEqual(liveAfterJson.tigerCard, {rank: 8, suit: ''});
 
     // 5. Authenticated master_admin operator sees ingestToken & can push with CSRF
     const adminCreated = setup.db.createMasterAdmin('master1', 'StrongPass!123', '127.0.0.1');

@@ -10,6 +10,8 @@ export interface ExposureSnapshot {
   tieTotal: number;
   roundId: string;
   timer: number | null;
+  dragonCard?: unknown;
+  tigerCard?: unknown;
   pushedAt: number;
   pushedBy: string;
 }
@@ -22,6 +24,8 @@ export interface LiveExposurePayload {
   tieTotal: number | null;
   roundId: string | null;
   timer: number | null;
+  dragonCard?: unknown;
+  tigerCard?: unknown;
   ts: number | null;
   ageMs: number | null;
   stale: boolean;
@@ -120,12 +124,19 @@ export class ExposureRelayStore {
     const roundRaw = obj.roundId ?? obj.round_id ?? obj.mid ?? '';
     const roundId = String(roundRaw).trim().slice(0, 48) || `LIVE-${Math.floor(nowMs / 1000)}`;
 
+    const dragonCard =
+      obj.dragonCard !== undefined ? obj.dragonCard : (obj.cards as Record<string, unknown> | undefined)?.dragon ?? null;
+    const tigerCard =
+      obj.tigerCard !== undefined ? obj.tigerCard : (obj.cards as Record<string, unknown> | undefined)?.tiger ?? null;
+
     const snapshot: ExposureSnapshot = {
       dragonTotal,
       tigerTotal,
       tieTotal,
       roundId,
       timer,
+      ...(dragonCard !== null ? {dragonCard} : {}),
+      ...(tigerCard !== null ? {tigerCard} : {}),
       pushedAt: nowMs,
       pushedBy,
     };
@@ -147,6 +158,8 @@ export class ExposureRelayStore {
         tieTotal: null,
         roundId: null,
         timer: null,
+        dragonCard: null,
+        tigerCard: null,
         ts: null,
         ageMs: null,
         stale: true,
@@ -164,6 +177,8 @@ export class ExposureRelayStore {
         tieTotal: null,
         roundId: this.latest.roundId,
         timer: null,
+        dragonCard: null,
+        tigerCard: null,
         ts: this.latest.pushedAt,
         ageMs,
         stale: true,
@@ -179,6 +194,8 @@ export class ExposureRelayStore {
       tieTotal: this.latest.tieTotal,
       roundId: this.latest.roundId,
       timer: this.latest.timer,
+      dragonCard: this.latest.dragonCard ?? null,
+      tigerCard: this.latest.tigerCard ?? null,
       ts: this.latest.pushedAt,
       ageMs,
       stale: false,

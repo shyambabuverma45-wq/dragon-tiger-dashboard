@@ -1451,3 +1451,109 @@ test('DragonTigerEngine increments dryRunRoundsCompleted on SIM-1 -> SIM-2 simul
   assert.equal(snap.live.dryRun, true);
   assert.equal(snap.botBalance, 0.99);
 });
+
+test('DragonTigerEngine accepts suitless/compact website cards and syncs setLiveDryRun command', () => {
+  const engine = new DragonTigerEngine();
+  const origin = 'https://up365.pro';
+  engine.setLiveOrigin(origin);
+  engine.setMode('LIVE');
+
+  const posted: Array<{data: unknown; targetOrigin: string}> = [];
+  const fakeWindow = {
+    closed: false,
+    postMessage(data: unknown, targetOrigin: string) {
+      posted.push({data, targetOrigin});
+    },
+  } as unknown as Window;
+
+  engine.handleBridgeMessage({
+    origin,
+    source: fakeWindow,
+    data: {
+      source: 'HBB',
+      type: 'state',
+      timestamp: Date.now(),
+      roundId: 'UP-50',
+      timer: 6,
+      balance: 2500,
+      dragonTotal: 1500,
+      tigerTotal: 900,
+      tieTotal: 0,
+      totalsSource: 'dom',
+      dragonCard: {rank: 11},
+      tigerCard: '10SS',
+    },
+  });
+
+  const snap = engine.getSnapshot();
+  assert.deepEqual(snap.liveCards.dragon, {rank: 11, label: 'J', suit: ''});
+  assert.deepEqual(snap.liveCards.tiger, {rank: 10, label: '10', suit: '♠'});
+
+  const allowed = engine.setLiveDryRun(false);
+  assert.equal(allowed, true);
+  assert.equal(engine.getSnapshot().live.dryRun, false);
+  const dryCmd = posted.find(
+    (m) => (m.data as Record<string, unknown>)?.type === 'dryRun'
+  );
+  assert.ok(dryCmd);
+  assert.equal((dryCmd.data as Record<string, unknown>).dryRun, false);
+  assert.equal(dryCmd.targetOrigin, origin);
+});
+
+test('hbb-mobile parseCard, scanVisibleDealtCards, and parseSharedExposure handle dynamic cards', async () => {
+  const {JSDOM} = await import('jsdom');
+  const scriptCode = readFileSync('public/hbb-mobile.user.js', 'utf8');
+  const mod = {exports: {} as Record<string, unknown>};
+  const fn = new Function('module', 'exports', scriptCode);
+  fn(mod, mod.exports);
+  const core = mod.exports as {
+    parseCard: (el: unknown) => {rank: number; suit?: string} | null;
+    scanVisibleDealtCards: (doc: unknown) => {
+      dragonCard: {rank: number; suit?: string} | null;
+      tigerCard: {rank: number; suit?: string} | null;
+    };
+    parseSharedExposure: (
+      raw: unknown,
+      nowMs?: number
+    ) => {
+      dragonCard?: {rank: number; suit?: string} | null;
+      tigerCard?: {rank: number; suit?: string} | null;
+    } | null;
+  };
+
+  const dom = new JSDOM(`
+    <!doctype html>
+    <body>
+      <div class="roadmap-history"><div class="card" data-card="2♠">2♠</div></div>
+      <div class="dragon-zone">
+        <div class="dealt-card" data-rank="Q" data-suit="H"></div>
+      </div>
+      <div class="tiger-zone">
+        <img class="card-img" src="/assets/cards/10SS.png" />
+      </div>
+      <div class="hbb-root"><div class="card" data-card="A♠"></div></div>
+    </body>
+  `);
+
+  const attrCard = dom.window.document.querySelector('.dragon-zone .dealt-card');
+  assert.deepEqual(core.parseCard(attrCard), {rank: 12, suit: '♥'});
+
+  const scanned = core.scanVisibleDealtCards(dom.window.document);
+  assert.deepEqual(scanned.dragonCard, {rank: 12, suit: '♥'});
+  assert.deepEqual(scanned.tigerCard, {rank: 10, suit: '♠'});
+
+  const now = Date.now();
+  const shared = core.parseSharedExposure(
+    {
+      ts: now,
+      dragonTotal: 5000,
+      tigerTotal: 3200,
+      tieTotal: 100,
+      dragonCard: {rank: 13},
+      tigerCard: '7♦',
+    },
+    now
+  );
+  assert.deepEqual(shared?.dragonCard, {rank: 13});
+  assert.deepEqual(shared?.tigerCard, {rank: 7, suit: '♦'});
+});

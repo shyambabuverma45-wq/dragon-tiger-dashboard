@@ -506,26 +506,82 @@ function drawFairCard(): PlayingCard {
   };
 }
 
+function normalizeCardSuit(raw: unknown): Suit | '' {
+  if (typeof raw !== 'string') return '';
+  const s = raw.trim();
+  if (!s) return '';
+  if (SUITS.includes(s as Suit)) return s as Suit;
+  const up = s.toUpperCase();
+  if (up === 'S' || up === 'SS' || up === 'SPADE' || up === 'SPADES' || s.includes('♠')) return '♠';
+  if (up === 'H' || up === 'HH' || up === 'HEART' || up === 'HEARTS' || s.includes('♥')) return '♥';
+  if (up === 'D' || up === 'DD' || up === 'DIAMOND' || up === 'DIAMONDS' || s.includes('♦')) return '♦';
+  if (up === 'C' || up === 'CC' || up === 'CLUB' || up === 'CLUBS' || s.includes('♣')) return '♣';
+  return '';
+}
+
+function rankFromAny(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 1 && raw <= 13) {
+    return raw;
+  }
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim().toUpperCase();
+  if (!s) return null;
+  if (s === 'A' || s === 'ACE' || s === '1') return 1;
+  if (s === 'J' || s === 'JACK' || s === '11') return 11;
+  if (s === 'Q' || s === 'QUEEN' || s === '12') return 12;
+  if (s === 'K' || s === 'KING' || s === '13') return 13;
+  if (/^(10|[2-9])$/.test(s)) return Number(s);
+  return null;
+}
+
 function parseLiveCard(val: unknown): PlayingCard | null {
-  if (!val || typeof val !== 'object') return null;
+  if (!val) return null;
+  if (typeof val === 'string') {
+    const clean = val.trim();
+    if (!clean) return null;
+    const compact = clean.match(/^(10|[1-9]|[AJQK])[_\-]?([SHDC])\2?$/i);
+    if (compact) {
+      const rank = rankFromAny(compact[1]);
+      if (rank !== null) {
+        return {
+          rank,
+          label: RANK_LABELS[rank - 1],
+          suit: normalizeCardSuit(compact[2]),
+        };
+      }
+    }
+    const suitFirst = clean.match(/^([SHDC])\1?[_\-]?(10|[1-9]|[AJQK])$/i);
+    if (suitFirst) {
+      const rank = rankFromAny(suitFirst[2]);
+      if (rank !== null) {
+        return {
+          rank,
+          label: RANK_LABELS[rank - 1],
+          suit: normalizeCardSuit(suitFirst[1]),
+        };
+      }
+    }
+    const suit = normalizeCardSuit(clean.replace(/^[0-9AJQK]+/i, '')) || normalizeCardSuit(clean);
+    const rankMatch = clean.match(/(10|11|12|13|[1-9]|ace|jack|queen|king|[AJQK])/i);
+    const rank = rankMatch ? rankFromAny(rankMatch[1]) : null;
+    if (rank === null) return null;
+    return {
+      rank,
+      label: RANK_LABELS[rank - 1],
+      suit,
+    };
+  }
+  if (typeof val !== 'object') return null;
   const obj = val as Record<string, unknown>;
-  const rank = obj.rank;
-  const suit = obj.suit;
-  if (
-    typeof rank !== 'number' ||
-    !Number.isInteger(rank) ||
-    rank < 1 ||
-    rank > 13
-  ) {
+  const rank = rankFromAny(obj.rank ?? obj.label ?? obj.value);
+  if (rank === null) {
     return null;
   }
-  if (typeof suit !== 'string' || !SUITS.includes(suit as Suit)) {
-    return null;
-  }
+  const suit = normalizeCardSuit(obj.suit);
   return {
     rank,
     label: RANK_LABELS[rank - 1],
-    suit: suit as Suit,
+    suit,
   };
 }
 
@@ -690,6 +746,8 @@ export class DragonTigerEngine {
   private liveBalanceVerificationError = '';
   private liveLastPongAt: number | null = null;
   private liveLastPingLatencyMs: number | null = null;
+  private liveViaPostMessage = false;
+  private liveLastApiSig = '';
 
   private settings: SimulationSettings = {
     payouts: {
@@ -1247,6 +1305,7 @@ export class DragonTigerEngine {
     }
 
     this.liveSource = event.source;
+    this.liveViaPostMessage = true;
     this.liveLastMessageAt = Date.now();
     this.liveMessageCount += 1;
 
@@ -1319,11 +1378,13 @@ export class DragonTigerEngine {
     if (typeof data.running === 'boolean') {
       this.liveRunning = data.running;
       if (this.mode === 'LIVE') {
+        const nextDryRun = typeof data.dryRun === 'boolean' ? data.dryRun : this.liveDryRun;
+        const lowBalLocks = this.lowBalanceHalted && !nextDryRun;
         this.botEnabled =
           data.running &&
           !this.killEngaged &&
           !this.dailyLossLimitHit &&
-          !this.lowBalanceHalted;
+          !lowBalLocks;
       }
     }
     if (typeof data.dryRun === 'boolean') {
@@ -1795,6 +1856,74 @@ export class DragonTigerEngine {
     return true;
   }
 
+  setLiveDryRun(dryRun: boolean): boolean {
+    const blockedRealMode =
+      !dryRun &&
+      (this.liveOddsOnlyDetected || this.liveAutoSetupReport?.totalsSource === 'none') &&
+      this.liveTotalsSource === 'none';
+    const nextDryRun = blockedRealMode ? true : Boolean(dryRun);
+    this.liveDryRun = nextDryRun;
+    if (this.liveOrigin && this.isOpenWindow(this.liveSource)) {
+      try {
+        this.liveSource.postMessage(
+          {source: 'HBB-DASH', type: 'dryRun', dryRun: nextDryRun},
+          this.liveOrigin
+        );
+      } catch {
+        // Ignore cross-origin window errors
+      }
+    }
+    this.emit();
+    return !blockedRealMode;
+  }
+
+  ingestExposureApiSnapshot(payload: Record<string, unknown>): boolean {
+    if (!payload || !payload.ok || !payload.hasTotals) {
+      return false;
+    }
+    const now = Date.now();
+    this.liveLastMessageAt = now;
+    const sig = JSON.stringify([
+      payload.updatedAt ?? null,
+      payload.roundId ?? null,
+      payload.timer ?? null,
+      payload.dragonTotal ?? null,
+      payload.tigerTotal ?? null,
+      payload.tieTotal ?? null,
+      payload.dragonCard ?? null,
+      payload.tigerCard ?? null,
+    ]);
+    if (sig === this.liveLastApiSig) {
+      return false;
+    }
+    this.liveLastApiSig = sig;
+    this.liveMessageCount += 1;
+    const statePayload: Record<string, unknown> = {
+      type: 'state',
+      timestamp: typeof payload.updatedAt === 'number' ? payload.updatedAt : now,
+      dragonTotal: payload.dragonTotal,
+      tigerTotal: payload.tigerTotal,
+      tieTotal: payload.tieTotal ?? 0,
+      roundId: payload.roundId ?? undefined,
+      timer: payload.timer ?? undefined,
+      totalsSource: 'exposure_api',
+      oddsOnlyDetected: false,
+      statusText: 'Exposure Relay API active',
+    };
+    if (typeof payload.balance === 'number' && Number.isFinite(payload.balance)) {
+      statePayload.balance = payload.balance;
+    }
+    if ('dragonCard' in payload) {
+      statePayload.dragonCard = payload.dragonCard;
+    }
+    if ('tigerCard' in payload) {
+      statePayload.tigerCard = payload.tigerCard;
+    }
+    this.applyExternalState(statePayload);
+    this.emit();
+    return true;
+  }
+
   pingLiveBridge(): {sent: boolean; ts: number} {
     const ts = Date.now();
     if (!this.liveOrigin || !this.isOpenWindow(this.liveSource)) {
@@ -2027,7 +2156,8 @@ export class DragonTigerEngine {
   }
 
   setBotEnabled(enabled: boolean): void {
-    if (enabled && (this.dailyLossLimitHit || this.lowBalanceHalted)) {
+    const lowBalLocks = this.lowBalanceHalted && !(this.mode === 'LIVE' && this.liveDryRun);
+    if (enabled && (this.dailyLossLimitHit || lowBalLocks)) {
       return;
     }
     if (enabled) {
@@ -2381,7 +2511,7 @@ export class DragonTigerEngine {
     if (this.killEngaged) {
       botStatusKind = 'killed';
       botStatusText = 'KILLED — Emergency Stop';
-    } else if (this.lowBalanceHalted) {
+    } else if (this.lowBalanceHalted && !(this.mode === 'LIVE' && this.liveDryRun)) {
       botStatusKind = 'halted';
       botStatusText = 'HALTED (Low balance)';
     } else if (this.dailyLossLimitHit) {
@@ -2391,9 +2521,14 @@ export class DragonTigerEngine {
       botStatusKind = 'halted';
       botStatusText = 'HALTED — Balance did not drop after LIVE bet';
     } else if (this.mode === 'LIVE') {
-      if (this.liveRunning) {
+      if (this.liveRunning || (this.liveDryRun && this.botEnabled)) {
         botStatusKind = 'active';
-        botStatusText = this.liveStatusText || 'LIVE — Userscript Running';
+        botStatusText =
+          this.liveStatusText && this.liveStatusText !== 'Awaiting userscript feed'
+            ? this.liveStatusText
+            : this.liveDryRun && this.lowBalanceHalted
+              ? 'LIVE — Dry-Run Observer Active'
+              : 'LIVE — Userscript Running';
       } else {
         botStatusKind = 'off';
         botStatusText = this.liveStatusText || 'LIVE — Paused';
@@ -2436,6 +2571,7 @@ export class DragonTigerEngine {
       oddsOnlyDetected: this.liveOddsOnlyDetected,
       lastPongAt: this.liveLastPongAt,
       lastPingLatencyMs: this.liveLastPingLatencyMs,
+      viaPostMessage: this.liveViaPostMessage,
     };
 
     const liveWizard: LiveWizardTelemetry = {

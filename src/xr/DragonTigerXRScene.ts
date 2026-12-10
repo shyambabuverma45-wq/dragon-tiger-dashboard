@@ -687,7 +687,9 @@ export class DragonTigerXRScene extends xb.Script {
     this.tigerRowText.text = `TIGER (${t.payout}x)  Total: ${formatCurrency(t.totalStake)} (P: ${formatCurrency(t.playerStake)} + Bot: ${formatCurrency(t.botStake)})\nHouse P&L if wins: ${formatCurrency(t.housePnLIfWins, true)}`;
     this.tieRowText.text = `TIE (${tie.payout}x, ref ${Math.round(s.settings.safety.dtTieRefund * 100)}%)  Total: ${formatCurrency(tie.totalStake)}\nHouse P&L if wins: ${formatCurrency(tie.housePnLIfWins, true)}`;
 
-    const locked = s.dailyLossLimitHit || s.lowBalanceHalted;
+    const locked =
+      s.dailyLossLimitHit ||
+      (s.lowBalanceHalted && !(s.mode === 'LIVE' && s.live.dryRun));
     this.botToggleBtn.label = s.killEngaged
       ? 'Bot: KILLED'
       : locked

@@ -89,6 +89,8 @@ export class DashboardView {
   };
 
   private isFullViewActive = false;
+  private liveExposurePollId: number | null = null;
+  private liveExposurePollBusy = false;
   private onFullscreenChange = () => this.handleFullscreenChange();
 
   constructor(
@@ -195,6 +197,7 @@ export class DashboardView {
       () => this.engine.resetDailyRisk(),
       () => {
         this.dryRunGuard = true;
+        this.engine.setLiveDryRun(true);
         if (this.latestSnapshot) this.render(this.latestSnapshot);
       }
     );
@@ -265,6 +268,7 @@ export class DashboardView {
       this.engine,
       (enabled) => {
         this.dryRunGuard = enabled;
+        this.engine.setLiveDryRun(enabled);
         if (this.latestSnapshot) this.render(this.latestSnapshot);
       },
       (type) => this.supervisorCard.noteUserCommand(type)
@@ -427,8 +431,50 @@ export class DashboardView {
     }
   }
 
+  private syncLiveExposurePolling(isLive: boolean): void {
+    if (!isLive) {
+      if (this.liveExposurePollId !== null) {
+        window.clearInterval(this.liveExposurePollId);
+        this.liveExposurePollId = null;
+      }
+      return;
+    }
+    this.setupPanel.ensureInitialized();
+    if (this.liveExposurePollId !== null) return;
+    const poll = () => {
+      if (this.liveExposurePollBusy) return;
+      const snap = this.latestSnapshot;
+      if (!snap || snap.mode !== 'LIVE') return;
+      if (
+        snap.live.viaPostMessage &&
+        snap.live.lastMessageAt !== null &&
+        Date.now() - snap.live.lastMessageAt < 2500
+      ) {
+        return;
+      }
+      this.liveExposurePollBusy = true;
+      void fetch('/api/exposure/live', {cache: 'no-store'})
+        .then(async (res) => {
+          if (!res.ok) return;
+          const payload = (await res.json()) as Record<string, unknown>;
+          if (payload && payload.ok && payload.hasTotals) {
+            this.engine.ingestExposureApiSnapshot(payload);
+          }
+        })
+        .catch(() => {
+          // Ignore transient polling failures
+        })
+        .finally(() => {
+          this.liveExposurePollBusy = false;
+        });
+    };
+    poll();
+    this.liveExposurePollId = window.setInterval(poll, 1200);
+  }
+
   private render(snap: SimulationSnapshot): void {
     this.latestSnapshot = snap;
+    this.syncLiveExposurePolling(snap.mode === 'LIVE');
     const effectiveDryRun = this.dryRunGuard && snap.live.dryRun;
 
     this.header.update(snap, effectiveDryRun);
@@ -499,6 +545,10 @@ export class DashboardView {
   }
 
   dispose(): void {
+    if (this.liveExposurePollId !== null) {
+      window.clearInterval(this.liveExposurePollId);
+      this.liveExposurePollId = null;
+    }
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.resizeObserver?.disconnect();
