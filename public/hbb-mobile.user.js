@@ -2070,12 +2070,19 @@
       }
     }
     var list = allTargets();
-    if (!list.length) return false;
     var sentAny = false;
     for (var i = 0; i < list.length; i++) {
       try {
         list[i].postMessage(msg, o);
         sentAny = true;
+      } catch (e) {}
+    }
+    if (!sentAny) {
+      try {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage(msg, o);
+          sentAny = true;
+        }
       } catch (e) {}
     }
     return sentAny;
@@ -2839,6 +2846,11 @@
     var isOddsOnlyReport = Boolean((p.oddsOnlyDetected || r.oddsOnlyDetected || rt.seenOddsOnly) && !p.hasPoolTotals);
     if (isOddsOnlyReport) {
       lines.push('NOTE: Customer page shows ODDS only (no Dragon/Tiger/Tie total stakes to Pick). Use Admin Tab Bridge, HBBEmitter, or Exposure API URL; Dry-Run Simulation can Start immediately.');
+      if (!cfg.exposureApiUrl && dashOrigin()) {
+        cfg.exposureApiUrl = dashOrigin() + '/api/exposure/live';
+        save();
+        log('Auto-bound Exposure API to Dashboard Relay: ' + cfg.exposureApiUrl);
+      }
     }
     missingAll.forEach(function (k) { lines.push('MISSING ' + k + ((isOddsOnlyReport && (k === 'dragon' || k === 'tiger' || k === 'tie')) ? ' -> needs HBBEmitter / Exposure API (not Pickable on customer page)' : ' -> use Pick')); });
     lines.push('Side bets detected: ' + sb.availableCount + '/' + sb.totalCount);
