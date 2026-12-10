@@ -1286,7 +1286,18 @@ export class DragonTigerEngine {
     source: MessageEventSource | null;
     data: unknown;
   }): boolean {
-    if (!this.liveOrigin || event.origin !== this.liveOrigin) {
+    const incomingOrigin = normalizeOrigin(event.origin);
+    if (!incomingOrigin) {
+      return false;
+    }
+    if (!this.liveOrigin) {
+      if (incomingOrigin === 'https://up365.pro' || incomingOrigin.includes('up365.pro')) {
+        this.liveOrigin = incomingOrigin;
+      } else {
+        return false;
+      }
+    }
+    if (incomingOrigin !== this.liveOrigin) {
       return false;
     }
     const data = event.data as Record<string, unknown> | null;
