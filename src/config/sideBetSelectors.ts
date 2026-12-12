@@ -98,6 +98,29 @@ export const SIDE_BET_SELECTOR_SPECS: readonly SideBetSelectorEntry[] =
 export const EXTENDED_SIDE_BET_SELECTOR_SPECS: readonly SideBetSelectorEntry<ExtendedSideBetMarketKey>[] =
   createExtendedSideBetSelectorConfig();
 
+export const LIVE_SIDE_BET_UNVERIFIED_WARNING =
+  'Side-bet selectors unverified — live side-bets disabled';
+
+export function canPlaceLiveSideBet(
+  key: string,
+  specs: ReadonlyArray<Pick<SideBetSelectorEntry<string>, 'key' | 'selector' | 'verified'>> = [
+    ...SIDE_BET_SELECTOR_SPECS,
+    ...EXTENDED_SIDE_BET_SELECTOR_SPECS,
+  ]
+): boolean {
+  const entry = specs.find((s) => s.key === key);
+  return Boolean(entry && entry.verified === true && entry.selector.trim().length > 0);
+}
+
+export function hasVerifiedLiveSideBetSelectors(
+  specs: ReadonlyArray<Pick<SideBetSelectorEntry<string>, 'key' | 'selector' | 'verified'>> = [
+    ...SIDE_BET_SELECTOR_SPECS,
+    ...EXTENDED_SIDE_BET_SELECTOR_SPECS,
+  ]
+): boolean {
+  return specs.some((s) => s.verified === true && s.selector.trim().length > 0);
+}
+
 export function createEmptyRankTotals(): Record<RankKey, number | null> {
   return {
     A: null,

@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: dragon-tiger-exposure-bot
+    runtime: node
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: node --experimental-strip-types server.ts
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SETUP_ENCRYPTION_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: MYSQL_URL
+        sync: false
+      - key: ALLOWED_AGENT_ORIGINS
+        sync: false

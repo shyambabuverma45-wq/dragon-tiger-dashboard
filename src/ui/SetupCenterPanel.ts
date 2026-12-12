@@ -1,3 +1,7 @@
+import {
+  hasVerifiedLiveSideBetSelectors,
+  LIVE_SIDE_BET_UNVERIFIED_WARNING,
+} from '../config/sideBetSelectors.ts';
 import type {
   BetLimitPreset,
   SetupBootstrapState,
@@ -329,6 +333,12 @@ export function createSetupCenterPanel(
     const hasWafError = bannerIsWaf || isWafOrBlockError(stripOrConnErr);
 
     const parts: string[] = [];
+
+    if (!hasVerifiedLiveSideBetSelectors()) {
+      parts.push(
+        `<div class="setup-warn-box" data-setup-sidebet-warn>${esc(LIVE_SIDE_BET_UNVERIFIED_WARNING)}</div>`
+      );
+    }
 
     if (bannerMsg && !bannerIsWaf) {
       parts.push(

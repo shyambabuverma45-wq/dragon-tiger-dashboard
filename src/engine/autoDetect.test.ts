@@ -498,4 +498,50 @@ test('autoDetect finds exchange +100/1k/5k stake buttons and betslip number inpu
   assert.ok(rSlip.bet.amountInput);
 });
 
+test('LIVE side-bet safety: unverified or empty side-bet markets are never available or placed live', async () => {
+  const {
+    SIDE_BET_SELECTOR_SPECS,
+    EXTENDED_SIDE_BET_SELECTOR_SPECS,
+    canPlaceLiveSideBet,
+    hasVerifiedLiveSideBetSelectors,
+    LIVE_SIDE_BET_UNVERIFIED_WARNING,
+  } = await import('../config/sideBetSelectors.ts');
+  const {DragonTigerEngine} = await import('./DragonTigerEngine.ts');
+
+  assert.equal(LIVE_SIDE_BET_UNVERIFIED_WARNING, 'Side-bet selectors unverified — live side-bets disabled');
+  assert.equal(hasVerifiedLiveSideBetSelectors(), false);
+  for (const spec of [...SIDE_BET_SELECTOR_SPECS, ...EXTENDED_SIDE_BET_SELECTOR_SPECS]) {
+    assert.equal(spec.selector, '');
+    assert.equal(spec.verified, false);
+    assert.equal(canPlaceLiveSideBet(spec.key), false);
+    // Even if a selector string were populated while still unverified, live placement remains blocked.
+    assert.equal(
+      canPlaceLiveSideBet(spec.key, [{key: spec.key, selector: '.some-dom-node', verified: false}]),
+      false
+    );
+    // Empty selector even with verified:true is still blocked.
+    assert.equal(
+      canPlaceLiveSideBet(spec.key, [{key: spec.key, selector: '   ', verified: true}]),
+      false
+    );
+  }
+
+  const engine = new DragonTigerEngine();
+  engine.setMode('LIVE');
+  assert.equal(engine.canPlaceLiveSideBet('dragon.even'), false);
+  assert.equal(engine.canPlaceLiveSideBet('pair'), false);
+
+  const doc = page(`
+    <div class="countdown">15</div>
+    <header><span>Balance:</span><span>10000</span></header>
+  `);
+  const r = core.autoDetect(doc);
+  const read = core.readSideBets({selectors: r.sideSel}, doc, doc.defaultView);
+  for (const key of Object.keys(read.availability)) {
+    assert.equal(read.availability[key].available, false);
+    assert.equal(read.availability[key].status, 'missing_selector');
+  }
+});
+
+
 

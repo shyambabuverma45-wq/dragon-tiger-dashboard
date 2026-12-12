@@ -1117,6 +1117,10 @@ export function createAgentExpressApp(opts?: {
     res.status(404).json({error: 'API route not found.'});
   });
 
+  app.use('/assets/aistudio', (_req, res) => {
+    res.status(404).end();
+  });
+
   return {app, memory, bridge, tools, tasks, orchestrator, setup, exposureRelay};
 }
 
@@ -1124,6 +1128,8 @@ function resolveServerPort(explicitPort?: number): number {
   if (typeof explicitPort === 'number' && Number.isFinite(explicitPort) && explicitPort > 0) {
     return explicitPort;
   }
+  const envPort = Number(process.env.PORT);
+  if (Number.isFinite(envPort) && envPort > 0) return envPort;
   const portArgIdx = process.argv.indexOf('--port');
   if (portArgIdx >= 0 && process.argv[portArgIdx + 1]) {
     const parsed = Number(process.argv[portArgIdx + 1]);
@@ -1135,8 +1141,6 @@ function resolveServerPort(explicitPort?: number): number {
   if (!isProdMode) {
     return 3000;
   }
-  const envPort = Number(process.env.PORT);
-  if (Number.isFinite(envPort) && envPort > 0) return envPort;
   return 8080;
 }
 
@@ -1153,8 +1157,10 @@ export async function startAgentServer(port?: number): Promise<void> {
   }
 
 
-  if (process.env.NODE_ENV !== 'test' && !process.env.GEMINI_API_KEY?.trim()) {
-    process.env.GEMINI_API_KEY = 'AIStudioAutoConfiguredKey';
+  if (process.env.RENDER && !process.env.MYSQL_URL?.trim()) {
+    console.warn(
+      '[RENDER WARNING] Running on Render with ephemeral disk storage and no MYSQL_URL. SQLite database at .agent-data/setup-center.db will be reset on every deploy/restart unless a Render Persistent Disk is mounted at /opt/render/project/src/.agent-data or external MYSQL_URL is configured.'
+    );
   }
 
   const listenPort = resolveServerPort(port);
@@ -1220,6 +1226,9 @@ export async function startAgentServer(port?: number): Promise<void> {
 
   if (isProd && fs.existsSync(distIndexPath)) {
     const distDir = path.join(workspaceRoot, 'dist');
+    app.use('/assets/aistudio', (_req, res) => {
+      res.status(404).end();
+    });
     app.use(express.static(distDir));
     app.get('/{*splat}', (_req, res) => {
       if (!fs.existsSync(distIndexPath)) {
@@ -1258,6 +1267,9 @@ export async function startAgentServer(port?: number): Promise<void> {
           // Fall through to Vite middlewares
         }
         next();
+      });
+      app.use('/assets/aistudio', (_req, res) => {
+        res.status(404).end();
       });
       app.use(vite.middlewares);
     } catch (err) {

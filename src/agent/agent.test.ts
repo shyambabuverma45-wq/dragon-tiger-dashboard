@@ -1227,3 +1227,19 @@ test('POST /api/ai/analyze requires Master Admin login (401/403), blocks cross-s
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('GET /assets/aistudio/anything.txt is blocked with 404', async () => {
+  const root = createTempWorkspace();
+  const {app, setup} = createAgentExpressApp({workspaceRoot: root});
+  dbsToClose.push(setup.db);
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  try {
+    const base = `http://127.0.0.1:${(server.address() as {port: number}).port}`;
+    const res = await fetch(`${base}/assets/aistudio/anything.txt`);
+    assert.equal(res.status, 404);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+

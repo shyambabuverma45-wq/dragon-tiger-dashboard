@@ -1,17 +1,21 @@
 {
-  "name": "xrblocks-example",
+  "name": "dragon-tiger-exposure-bot",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
+  "engines": {
+    "node": ">=22"
+  },
   "type": "module",
   "scripts": {
     "setup": "node setup.mjs",
-    "start": "node server.ts",
-    "dev": "node server.ts",
-    "build": "vite build",
+    "start": "node --experimental-strip-types server.ts",
+    "dev": "node --experimental-strip-types server.ts",
+    "build": "vite build && node scripts/clean-dist.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/engine/decideBet.test.ts src/engine/sideBets.test.ts src/engine/autoDetect.test.ts src/ui/liveSetupWizard.test.ts src/ui/setupCenterPanel.test.ts src/ui/cardReveal.test.ts src/agent/installScript.test.ts src/agent/exposureRelay.test.ts src/agent/agent.test.ts src/setup/setup.test.ts src/agent/openClawBridge.test.ts src/engine/rtpReport.test.ts src/engine/botInsight.test.ts src/engine/supervisor.test.ts"
+    "test": "node --experimental-strip-types --test src/engine/decideBet.test.ts src/engine/sideBets.test.ts src/engine/autoDetect.test.ts src/ui/liveSetupWizard.test.ts src/ui/setupCenterPanel.test.ts src/ui/cardReveal.test.ts src/agent/installScript.test.ts src/agent/exposureRelay.test.ts src/agent/agent.test.ts src/setup/setup.test.ts src/agent/openClawBridge.test.ts src/engine/rtpReport.test.ts src/engine/botInsight.test.ts src/engine/supervisor.test.ts",
+    "test:core": "node --experimental-strip-types --test src/engine/botInsight.test.ts src/engine/rtpReport.test.ts src/engine/sideBets.test.ts src/engine/supervisor.test.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-simd-compat": "^0.19.3",

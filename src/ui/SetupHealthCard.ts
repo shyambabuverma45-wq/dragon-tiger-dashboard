@@ -246,7 +246,7 @@ export function evaluateSetupHealth(
       label: 'Side bets detected',
       level: 'bad',
       badgeText: `0/${sideTotal}`,
-      hint: 'No side-bet pools verified yet. Tap Auto Setup or Pick side bets in HBB.',
+      hint: 'Side-bet selectors unverified — live side-bets disabled.',
     };
   } else if (sideCount < sideTotal) {
     sideRow = {

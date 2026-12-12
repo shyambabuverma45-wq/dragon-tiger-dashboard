@@ -1,4 +1,8 @@
 import {
+  hasVerifiedLiveSideBetSelectors,
+  LIVE_SIDE_BET_UNVERIFIED_WARNING,
+} from '../config/sideBetSelectors.ts';
+import {
   normalizeOrigin,
   type DragonTigerEngine,
 } from '../engine/DragonTigerEngine.ts';
@@ -37,10 +41,11 @@ export function createLiveBridgePanel(
       <h2>Live Userscript Bridge &amp; Manual Import</h2>
       <div class="control-cluster">
         <span class="badge badge-conn-idle" data-lb="connBadge">Origin not locked</span>
-        <span class="badge badge-conn-idle" data-lb="sideBetBadge">Side bets: 0/35 detected</span>
+        <span class="badge badge-conn-idle" data-lb="sideBetBadge">${hasVerifiedLiveSideBetSelectors() ? 'Side bets: 0/35 detected' : LIVE_SIDE_BET_UNVERIFIED_WARNING}</span>
         <span class="panel-sub" data-lb="statusText">Awaiting userscript feed</span>
       </div>
     </div>
+    ${!hasVerifiedLiveSideBetSelectors() ? `<div class="state-box state-warn" data-lb="sideBetSafetyWarn" role="status">${LIVE_SIDE_BET_UNVERIFIED_WARNING}</div>` : ''}
     <div class="learn-item live-wizard-host" data-lb="wizardMount"></div>
     <div class="learn-item" data-lb="setupHealthMount"></div>
     <div class="learn-item" data-lb="autoSetupMount"></div>
@@ -286,7 +291,10 @@ export function createLiveBridgePanel(
       );
       const sideTotal = rep?.sideTotalCount || sb.totalMarketCount || 35;
 
-      if (sb.timestamp === null && !rep) {
+      if (sideDetected === 0) {
+        sideBetBadge.textContent = 'Side-bet selectors unverified — live side-bets disabled';
+        sideBetBadge.className = 'badge badge-conn-stale';
+      } else if (sb.timestamp === null && !rep) {
         sideBetBadge.textContent = `Side bets: 0/${sideTotal} detected`;
         sideBetBadge.className = 'badge badge-conn-idle';
       } else if (sb.stale && !rep) {

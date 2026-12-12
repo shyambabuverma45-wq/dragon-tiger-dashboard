@@ -1,5 +1,6 @@
 import {
   buildSideBetRoundRecord,
+  canPlaceLiveSideBet,
   createDefaultMarketAvailability,
   createEmptySideBetTotals,
   EXTENDED_SIDE_BET_SELECTOR_SPECS,
@@ -2210,6 +2211,11 @@ export class DragonTigerEngine {
     this.lastPlayerBetFeed = `Manual bet: +$${cleanAmount} ${side}`;
     this.evaluateBot();
     this.emit();
+  }
+
+  canPlaceLiveSideBet(key: string): boolean {
+    if (this.mode !== 'LIVE') return false;
+    return canPlaceLiveSideBet(key);
   }
 
   placeManualSideBet(key: SideBetKey, amount: number): void {

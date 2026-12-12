@@ -2,7 +2,7 @@ services:
   app:
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: deploy/app.dockerfile
     container_name: dragon-tiger-exposure-bot
     restart: unless-stopped
     ports:

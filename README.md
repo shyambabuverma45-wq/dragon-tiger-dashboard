@@ -23,27 +23,33 @@ Requires **Node.js 22 or newer**.
 | Command | Script | Description |
 | --- | --- | --- |
 | `npm run setup` | `node setup.mjs` | Verify Node 22+, install deps if needed, run `npm test`, launch on port `3000` |
-| `npm start` | `node server.ts` | Start the Node 22 + Express backend (serves Vite in dev, `dist/` in production) |
-| `npm run dev` | `node server.ts` | Start the development server on `http://localhost:3000` |
+| `npm start` | `node --experimental-strip-types server.ts` | Start the Node 22 + Express backend (serves Vite in dev, `dist/` in production) |
+| `npm run dev` | `node --experimental-strip-types server.ts` | Start the development server on `http://localhost:3000` |
 | `npm run build` | `vite build` | Build the production frontend + PWA service worker into `dist/` |
 | `npm run preview` | `vite preview` | Preview the built `dist/` bundle locally |
 | `npm run clean` | `rm -rf dist` | Remove the production `dist/` directory |
 | `npm run lint` | `tsc --noEmit` | Run strict TypeScript type-checking across frontend, server, and tests |
-| `npm test` | `node --experimental-strip-types --test ...` | Run all **73 tests** across all 6 test files (0 skipped) |
+| `npm test` | `node --experimental-strip-types --test ...` | Run all **152 tests** across all 14 test files (0 skipped) |
+| `npm run test:core` | `node --experimental-strip-types --test ...` | Run core engine & strategy tests (`botInsight`, `rtpReport`, `sideBets`, `supervisor`) |
 
-### Test Suite Breakdown (`73` Total Tests)
+### Test Suite Breakdown (`152` Total Tests)
 
 | Test File | Count | Coverage |
 | --- | --- | --- |
-| `src/engine/decideBet.test.ts` | 24 | Core `decideBet`, Lowest/Exposure strategies, safety caps, tie refunds, live settlement |
-| `src/engine/sideBets.test.ts` | 14 | 35 side-bet markets, Big/Small/Odd/Even/Red/Black/Suited Tie payouts & brute-force probability checks |
-| `src/engine/autoDetect.test.ts` | 8 | Card parsing, side-bet DOM selector reading (all markets flagged `unverified`), auto-handshake |
-| `src/agent/installScript.test.ts` | 4 | Personalized `/install/hbb.user.js` `@match` & `PRESET` injection and origin validation |
-| `src/agent/agent.test.ts` | 13 | Agent security policy, path traversal protection, provider circuit breaker/backoff, SSE & origin rules |
-| `src/engine/supervisor.test.ts` | 8 | Fair 3,000-round run raises no critical anomaly; tie-rate/streak/repeat/mismatch/changed-round detection; stale → ping → stop → auto-resume; never resumes a user-stopped bot; anomaly stop + resend; Simulation bot OFF; disabled = no action |
-| `src/engine/botInsight.test.ts` | 6 | HIGH/LOW detection, LOW-side plan, countdown, blockers (OFF/KILL/stale/Dry-Run/equal), cap shortfall, 6,000-round High/Low tracker, bot-side recording |
-| `src/engine/rtpReport.test.ts` | 6 | Theoretical RTP maths, 20,000-round tracker vs engine `playersOnlyPnL`, no double-counting, reset, CSV safety, published-RTP parser |
-| `src/setup/setup.test.ts` | 10 | Setup Center DB, AES-256-GCM production key enforcement & dev fallback, RBAC, TOTP 2FA, lockout, backup/restore |
+| `src/engine/decideBet.test.ts` | 28 | Core `decideBet`, Lowest/Exposure strategies, safety caps, tie refunds, live settlement |
+| `src/engine/sideBets.test.ts` | 16 | 35 side-bet markets, Big/Small/Odd/Even/Red/Black/Suited Tie payouts & brute-force probability checks |
+| `src/engine/autoDetect.test.ts` | 17 | Card parsing, side-bet DOM selector reading (all markets flagged `unverified`), auto-handshake & live side-bet safety |
+| `src/ui/liveSetupWizard.test.ts` | 12 | Setup wizard flow, Pre-flight gates, API URL building, browser kind detection, and pinging live bridge |
+| `src/ui/setupCenterPanel.test.ts` | 2 | SetupCenterPanel deduplication of Cloudflare 403, browser bridge buttons, and live strip state matching |
+| `src/ui/cardReveal.test.ts` | 6 | Card reveal logic in LIVE mode with 0 points, dealing status, previous round visibility, and highest/lowest bet side comparison |
+| `src/agent/installScript.test.ts` | 6 | Personalized `/install/hbb.user.js` `@match` & `PRESET` injection, validation, headers, and telemetries |
+| `src/agent/exposureRelay.test.ts` | 2 | ExposureRelayStore pool validation, snapshot expiry, auth on POST `/api/exposure/push`, and CORS origin lock |
+| `src/agent/agent.test.ts` | 15 | Agent security policy, path traversal, encryption/auth, tool backups, DOM analysis, session auth, provider circuit breakers, and rate limiting |
+| `src/setup/setup.test.ts` | 18 | Setup Center DB, AES-256-GCM encryption key enforcement, RBAC, TOTP 2FA, lockout, quick-start, database drivers, health badges, and connection test |
+| `src/agent/openClawBridge.test.ts` | 3 | OpenClaw HMAC signature computation/verification, config detection, and chat webhook prompt execution |
+| `src/engine/rtpReport.test.ts` | 7 | Theoretical RTP maths, player return for side, tracker vs engine PnL, reset, CSV export, bounded memory, and published RTP parser |
+| `src/engine/botInsight.test.ts` | 7 | HIGH/LOW side detection, countdown, blockers, gap shortfall, 6,000-round High/Low tracker, and bot-side recording |
+| `src/engine/supervisor.test.ts` | 13 | Anomaly detection (z-score, chi-square, streaks, ties, changed rounds), stale ping/stop/auto-resume, user stop protection, and critical anomaly handling |
 
 ---
 
@@ -133,7 +139,7 @@ The userscript lets your own authorized Dragon Tiger page stream live table stat
 
 ### 1. Docker & Docker Compose (Recommended)
 
-The multi-stage `Dockerfile` builds `dist/` in stage 1 (`node:22-slim`), installs production-only dependencies in stage 2, runs as non-root `USER node` on port `8080` (`NODE_ENV=production`), and configures a Docker `HEALTHCHECK` against `GET /healthz`.
+The multi-stage `deploy/app.dockerfile` builds `dist/` in stage 1 (`node:22-slim`), installs production-only dependencies in stage 2, runs as non-root `USER node` on port `8080` (`NODE_ENV=production`), and configures a Docker `HEALTHCHECK` against `GET /healthz`.
 
 1. Generate a 32-byte encryption key:
    ```bash
@@ -145,7 +151,7 @@ The multi-stage `Dockerfile` builds `dist/` in stage 1 (`node:22-slim`), install
    ```
    Or build and run directly with Docker:
    ```bash
-   docker build -t dt-exposure-bot .
+   docker build -f deploy/app.dockerfile -t dt-exposure-bot .
    docker run -d -p 8080:8080 \
      -e NODE_ENV=production \
      -e SETUP_ENCRYPTION_KEY="$SETUP_ENCRYPTION_KEY" \
@@ -182,6 +188,25 @@ node --experimental-strip-types server.ts
 2. Build the static frontend with `VITE_AGENT_API_BASE=https://your-backend.example npm run build`.
 3. Serve both over **HTTPS** so `postMessage` origin verification and authenticated sessions work properly.
 
+### 5. Deploy on Render (Hindi/Hinglish step by step)
+
+Ye app Render par `render.yaml` blueprint ke zariye aasani se deploy ki ja sakti hai:
+
+1. **GitHub Repository Connect Karein:**
+   - Apne Render Dashboard par jaakar **New +** -> **Blueprint** select karein aur apna GitHub repo connect karein. Render automatic `render.yaml` detect kar lega.
+2. **Environment Variables Set Karein:**
+   - Render dashboard me in environment variables ko set karein:
+     - `NODE_ENV` = `production`
+     - `SETUP_ENCRYPTION_KEY` = Terminal me `openssl rand -hex 32` run karke 64-character hex key generate karke paste karein.
+     - `GEMINI_API_KEY` = Apni Gemini API key (optional, simulation bina key ke bhi chalta hai).
+     - `MYSQL_URL` = (Optional) Agar external MySQL use karna ho.
+3. **Database / Data Persistence Options:**
+   - Kyunki Render free plan par disk temporary (ephemeral) hoti hai, deploy ya restart par default SQLite (`.agent-data/setup-center.db`) delete ho sakti hai. Iske liye do options hain:
+     - **Option (a) Render Persistent Disk:** Render dashboard me service settings me jaakar ek Persistent Disk add karein aur use mount path `/opt/render/project/src/.agent-data` par set karein.
+     - **Option (b) External MySQL:** Aiven MySQL, PlanetScale, Railway MySQL, ya kisi bhi cloud MySQL provider ka connection URL `MYSQL_URL` env var me de dein.
+4. **Health Check Verify Karein:**
+   - Deploy hone ke baad apne app URL par `https://your-app.onrender.com/healthz` open karke check karein ki status `ok` return ho raha hai.
+
 ---
 
 ## Troubleshooting
@@ -196,3 +221,5 @@ node --experimental-strip-types server.ts
   If `MYSQL_URL` is unset, Setup Center uses SQLite in `.agent-data/setup-center.db`. When `MYSQL_URL` is provided, Setup Center connects to MySQL and tracks migrations via `schema_migrations`.
 - **Stale PWA assets after updating:**  
   Clear site data / unregister the service worker in browser DevTools or rebuild with `npm run clean && npm run build`.
+- **AI Studio attachments (public/assets/aistudio/):** AI Studio stores chat uploads here. They are never published: removed from dist/ after build (scripts/clean-dist.mjs), excluded from the PWA cache, ignored by git/Docker, and blocked with 404 by the server.
+
