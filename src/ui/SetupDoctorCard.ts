@@ -30,6 +30,7 @@ export interface DoctorReport {
   totalCount: number;
   isReady: boolean;
   plainText: string;
+  isSimulation?: boolean;
 }
 
 function getSupervisorState(): 'enabled' | 'disabled' {
@@ -157,17 +158,27 @@ export function createSetupDoctorCard(options: SetupDoctorOptions): SetupDoctorC
     });
 
     // Check (e) Userscript installed (handshake within 60s)
-    const lastMsg = snap.live?.lastMessageAt || 0;
-    const handshakeOk = lastMsg > 0 && Date.now() - lastMsg < 60000;
-    results.push({
-      id: 'userscript',
-      title: '(e) Userscript Handshake',
-      status: handshakeOk ? 'ok' : 'fail',
-      reason: handshakeOk
-        ? 'Userscript se handshake / ping mil chuka hai.'
-        : 'Tampermonkey me script install karein aur Linked Tab se dt20 table kholein.',
-      fix: handshakeOk ? '' : 'Kya karein: Tampermonkey me script install karein aur Linked Tab se dt20 table kholein.',
-    });
+    if (snap.mode === 'SIMULATION') {
+      results.push({
+        id: 'userscript',
+        title: '(e) Userscript Handshake',
+        status: 'warn',
+        reason: 'Simulation mode — ye check sirf Live mode me hota hai. Upar Live dabayein.',
+        fix: '',
+      });
+    } else {
+      const lastMsg = snap.live?.lastMessageAt || 0;
+      const handshakeOk = lastMsg > 0 && Date.now() - lastMsg < 60000;
+      results.push({
+        id: 'userscript',
+        title: '(e) Userscript Handshake',
+        status: handshakeOk ? 'ok' : 'fail',
+        reason: handshakeOk
+          ? 'Userscript se handshake / ping mil chuka hai.'
+          : 'Tampermonkey me script install karein aur Linked Tab se dt20 table kholein.',
+        fix: handshakeOk ? '' : 'Kya karein: Tampermonkey me script install karein aur Linked Tab se dt20 table kholein.',
+      });
+    }
 
     // Check (f) Origin lock
     const originLocked = Boolean(snap.live?.originValid && snap.live?.origin && snap.live.origin !== '*');
@@ -182,97 +193,150 @@ export function createSetupDoctorCard(options: SetupDoctorOptions): SetupDoctorC
     });
 
     // Check (g) Live data fresh (<5s)
-    const fresh = !snap.live?.stale && lastMsg > 0 && (Date.now() - lastMsg < 5000 || (snap.live?.lastMessageAgeSec !== null && (snap.live?.lastMessageAgeSec ?? 99) <= 5));
-    results.push({
-      id: 'freshness',
-      title: '(g) Live Data Freshness',
-      status: fresh ? 'ok' : 'warn',
-      reason: fresh
-        ? 'Live data fresh hai (<5s).'
-        : 'Live data stale hai (>5s se purana).',
-      fix: fresh ? '' : 'Kya karein: Game table active rakhein taaki live feed regular aati rahe.',
-    });
-
-    // Check (h) Round & Timer
-    const hasRoundId = Boolean(roundId && roundId !== '-');
-    const timerChanged = Number.isFinite(timer1) && Number.isFinite(timer2) && timer1 !== timer2;
-
-    if (!hasRoundId || !Number.isFinite(timer2) || timer2 < 0) {
+    if (snap.mode === 'SIMULATION') {
       results.push({
-        id: 'roundTimer',
-        title: '(h) Round & Timer',
+        id: 'freshness',
+        title: '(g) Live Data Freshness',
         status: 'warn',
-        reason: 'Round ID ya timer read nahi ho raha.',
-        fix: 'Kya karein: Table par active betting round start hone ka wait karein.',
-      });
-    } else if (!timerChanged) {
-      results.push({
-        id: 'roundTimer',
-        title: '(h) Round & Timer',
-        status: 'warn',
-        reason: 'Timer atka hua hai — site tab active rakhein',
-        fix: 'Kya karein: Site tab active rakhein taaki timer update hota rahe.',
+        reason: 'Simulation mode — ye check sirf Live mode me hota hai. Upar Live dabayein.',
+        fix: '',
       });
     } else {
+      const lastMsg = snap.live?.lastMessageAt || 0;
+      const fresh = !snap.live?.stale && lastMsg > 0 && (Date.now() - lastMsg < 5000 || (snap.live?.lastMessageAgeSec !== null && (snap.live?.lastMessageAgeSec ?? 99) <= 5));
       results.push({
-        id: 'roundTimer',
-        title: '(h) Round & Timer',
-        status: 'ok',
-        reason: `Round ${roundId}, Timer ${timer2}s active read ho raha hai.`,
-        fix: '',
+        id: 'freshness',
+        title: '(g) Live Data Freshness',
+        status: fresh ? 'ok' : 'warn',
+        reason: fresh
+          ? 'Live data fresh hai (<5s).'
+          : 'Live data stale hai (>5s se purana).',
+        fix: fresh ? '' : 'Kya karein: Game table active rakhein taaki live feed regular aati rahe.',
       });
     }
 
-    // Check (i) Totals
+    // Check (h) Round & Timer
+    if (snap.mode === 'SIMULATION') {
+      results.push({
+        id: 'roundTimer',
+        title: '(h) Round & Timer',
+        status: 'warn',
+        reason: 'Simulation mode — ye check sirf Live mode me hota hai. Upar Live dabayein.',
+        fix: '',
+      });
+    } else {
+      const isLivePlaceholder = snap.mode === 'LIVE' && (roundId === 'LIVE-1' || snap.live?.externalRoundId === 'LIVE-1' || String(snap.roundId) === 'LIVE-1');
+      const hasRoundId = Boolean(roundId && roundId !== '-' && !isLivePlaceholder);
+      const timerChanged = Number.isFinite(timer1) && Number.isFinite(timer2) && timer1 !== timer2;
+
+      if (!hasRoundId || !Number.isFinite(timer2) || timer2 < 0) {
+        results.push({
+          id: 'roundTimer',
+          title: '(h) Round & Timer',
+          status: 'warn',
+          reason: 'Round ID ya timer read nahi ho raha.',
+          fix: 'Kya karein: Table par active betting round start hone ka wait karein.',
+        });
+      } else if (!timerChanged) {
+        results.push({
+          id: 'roundTimer',
+          title: '(h) Round & Timer',
+          status: 'warn',
+          reason: 'Timer atka hua hai — site tab active rakhein',
+          fix: 'Kya karein: Site tab active rakhein taaki timer update hota rahe.',
+        });
+      } else {
+        results.push({
+          id: 'roundTimer',
+          title: '(h) Round & Timer',
+          status: 'ok',
+          reason: `Round ${roundId}, Timer ${timer2}s active read ho raha hai.`,
+          fix: '',
+        });
+      }
+    }
+
     const d = snap.playerStakes.Dragon;
     const t = snap.playerStakes.Tiger;
     const tie = snap.playerStakes.Tie;
-    const hasTotals = Number.isFinite(d) && Number.isFinite(t) && (d > 0 || t > 0 || tie > 0);
-    results.push({
-      id: 'totals',
-      title: '(i) Totals Read',
-      status: hasTotals ? 'ok' : 'warn',
-      reason: hasTotals
-        ? `Dragon: ${d}, Tiger: ${t}, Tie: ${tie} totals read ho rahe hain.`
-        : 'Abhi table par bet nahi hai (totals 0 hain).',
-      fix: hasTotals ? '' : 'Kya karein: Table par player bets aane dein.',
-    });
-
-    // Check (j) Balance
     const balance = snap.botBalance;
     const minBal = snap.settings.safety.minBalance;
-    const balanceOk = Number.isFinite(balance) && balance >= minBal;
-    results.push({
-      id: 'balance',
-      title: '(j) Balance vs minBalance',
-      status: balanceOk ? 'ok' : 'fail',
-      reason: balanceOk
-        ? `Balance (${balance.toLocaleString()}) minBalance (${minBal}) se upar hai.`
-        : `Balance (${balance.toLocaleString()}) minBalance (${minBal}) se kam hai.`,
-      fix: balanceOk ? '' : 'Kya karein: Balance badhayein ya minBalance limit adjust karein.',
-    });
+
+    // Check (i) Totals
+    if (snap.mode === 'SIMULATION') {
+      results.push({
+        id: 'totals',
+        title: '(i) Totals Read',
+        status: 'warn',
+        reason: 'Simulation mode — ye check sirf Live mode me hota hai. Upar Live dabayein.',
+        fix: '',
+      });
+    } else {
+      const hasTotals = Number.isFinite(d) && Number.isFinite(t) && (d > 0 || t > 0 || tie > 0);
+      results.push({
+        id: 'totals',
+        title: '(i) Totals Read',
+        status: hasTotals ? 'ok' : 'warn',
+        reason: hasTotals
+          ? `Dragon: ${d}, Tiger: ${t}, Tie: ${tie} totals read ho rahe hain.`
+          : 'Abhi table par bet nahi hai (totals 0 hain).',
+        fix: hasTotals ? '' : 'Kya karein: Table par player bets aane dein.',
+      });
+    }
+
+    // Check (j) Balance
+    if (snap.mode === 'SIMULATION') {
+      results.push({
+        id: 'balance',
+        title: '(j) Balance vs minBalance',
+        status: 'warn',
+        reason: 'Simulation mode — ye check sirf Live mode me hota hai. Upar Live dabayein.',
+        fix: '',
+      });
+    } else {
+      const balanceOk = Number.isFinite(balance) && balance >= minBal;
+      results.push({
+        id: 'balance',
+        title: '(j) Balance vs minBalance',
+        status: balanceOk ? 'ok' : 'fail',
+        reason: balanceOk
+          ? `Balance (${balance.toLocaleString()}) minBalance (${minBal}) se upar hai.`
+          : `Balance (${balance.toLocaleString()}) minBalance (${minBal}) se kam hai.`,
+        fix: balanceOk ? '' : 'Kya karein: Balance badhayein ya minBalance limit adjust karein.',
+      });
+    }
 
     // Check (k) Main bet selectors
-    const autoReport = snap.live?.autoSetupReport;
-    const missing = autoReport?.missing || [];
-    const mainFound = autoReport?.mainFound;
-    const missingMain: string[] = [];
-    if (mainFound) {
-      if (!mainFound.dragonBtn) missingMain.push('Dragon button');
-      if (!mainFound.tigerBtn) missingMain.push('Tiger button');
-      if (!mainFound.tieBtn) missingMain.push('Tie button');
-      if (!mainFound.chips && !mainFound.amountInput) missingMain.push('Chips/Amount selector');
+    if (snap.mode === 'SIMULATION') {
+      results.push({
+        id: 'selectors',
+        title: '(k) Main Bet Selectors',
+        status: 'warn',
+        reason: 'Simulation mode — ye check sirf Live mode me hota hai. Upar Live dabayein.',
+        fix: '',
+      });
+    } else {
+      const autoReport = snap.live?.autoSetupReport;
+      const missing = autoReport?.missing || [];
+      const mainFound = autoReport?.mainFound;
+      const missingMain: string[] = [];
+      if (mainFound) {
+        if (!mainFound.dragonBtn) missingMain.push('Dragon button');
+        if (!mainFound.tigerBtn) missingMain.push('Tiger button');
+        if (!mainFound.tieBtn) missingMain.push('Tie button');
+        if (!mainFound.chips && !mainFound.amountInput) missingMain.push('Chips/Amount selector');
+      }
+      const selectorsOk = Boolean(autoReport) && missingMain.length === 0 && missing.length === 0;
+      results.push({
+        id: 'selectors',
+        title: '(k) Main Bet Selectors',
+        status: selectorsOk ? 'ok' : 'warn',
+        reason: selectorsOk
+          ? 'Dragon/Tiger/Tie bet buttons aur chip selector autoSetup se detect ho gaye.'
+          : `Missing selectors: ${missingMain.concat(missing).join(', ') || 'report pending'}.`,
+        fix: selectorsOk ? '' : 'Kya karein: Game table par Auto-Setup dobara run karein ya selectors configure karein.',
+      });
     }
-    const selectorsOk = snap.mode === 'SIMULATION' || (Boolean(autoReport) && missingMain.length === 0 && missing.length === 0);
-    results.push({
-      id: 'selectors',
-      title: '(k) Main Bet Selectors',
-      status: selectorsOk ? 'ok' : 'warn',
-      reason: selectorsOk
-        ? 'Dragon/Tiger/Tie bet buttons aur chip selector autoSetup se detect ho gaye.'
-        : `Missing selectors: ${missingMain.concat(missing).join(', ') || 'report pending'}.`,
-      fix: selectorsOk ? '' : 'Kya karein: Game table par Auto-Setup dobara run karein ya selectors configure karein.',
-    });
 
     // Check (l) Side bets
     results.push({
@@ -338,13 +402,16 @@ export function createSetupDoctorCard(options: SetupDoctorOptions): SetupDoctorC
     // Compute readiness (a-k and n must be 'ok')
     const blockingIds = ['server', 'login', 'storage', 'siteUrl', 'userscript', 'originLock', 'freshness', 'roundTimer', 'totals', 'balance', 'selectors', 'safety'];
     const okCount = results.filter((r) => r.status === 'ok').length;
-    const isReady = blockingIds.every((id) => {
+    const isReady = !isSim && blockingIds.every((id) => {
       const item = results.find((r) => r.id === id);
       return item?.status === 'ok';
     });
 
     const plainLines: string[] = [];
     plainLines.push('=== SETUP DOCTOR REPORT ===');
+    if (isSim) {
+      plainLines.push('Dashboard abhi SIMULATION mode me hai — ye report up365 ki nahi hai.');
+    }
     results.forEach((r) => {
       const icon = r.status === 'ok' ? '✅' : r.status === 'warn' ? '⚠️' : '❌';
       plainLines.push(`${icon} ${r.title}: ${r.reason}`);
@@ -360,6 +427,7 @@ export function createSetupDoctorCard(options: SetupDoctorOptions): SetupDoctorC
       totalCount: results.length,
       isReady,
       plainText,
+      isSimulation: isSim,
     };
     running = false;
     if (mountedContainer) {
@@ -389,6 +457,15 @@ export function createSetupDoctorCard(options: SetupDoctorOptions): SetupDoctorC
         ${
           rep
             ? `
+          ${
+            rep.isSimulation
+              ? `
+          <div class="doctor-sim-banner text-red" style="color: #ef4444; font-weight: 700; margin-top: 12px; margin-bottom: 12px; padding: 10px 14px; background: rgba(239, 68, 68, 0.12); border: 1px solid #ef4444; border-radius: 8px;">
+            ⚠️ Dashboard abhi SIMULATION mode me hai — ye report up365 ki nahi hai.
+          </div>
+          `
+              : ''
+          }
           <div class="doctor-summary-box ${rep.isReady ? 'state-ok' : 'state-warn'}">
             <strong>${rep.isReady ? `${rep.okCount}/15 OK — Live ke liye taiyaar` : 'Live ke liye abhi taiyaar nahi — pehle ❌ wale theek karein'}</strong>
           </div>

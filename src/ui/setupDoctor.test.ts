@@ -492,3 +492,102 @@ test('Setup Doctor button shows Checking... state during run', async () => {
     cleanup();
   }
 });
+
+test('Setup Doctor in SIMULATION mode marks (e), (g), (h), (i), (j), (k) as warning and adds red header line', async () => {
+  const {cleanup} = setupDom();
+  const prevFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async () => new Response(JSON.stringify({status: 'ok'}), {status: 200})) as typeof fetch;
+
+    const snap = makeGoodSnapshot();
+    snap.mode = 'SIMULATION';
+
+    const doctor = createSetupDoctorCard({
+      getSnapshot: () => snap,
+      timerCheckDelayMs: 10,
+    });
+
+    const report = await doctor.runChecks();
+    assert.equal(report.isReady, false);
+    assert.equal(report.isSimulation, true);
+
+    // Red line at top of plain text
+    assert.match(report.plainText, /Dashboard abhi SIMULATION mode me hai — ye report up365 ki nahi hai\./);
+
+    // Checks (e), (g), (h), (i), (j), (k) must NOT show ok (✅), but warn (⚠️) with exact text
+    const simWarning = 'Simulation mode — ye check sirf Live mode me hota hai. Upar Live dabayein.';
+    const checkIds = ['userscript', 'freshness', 'roundTimer', 'totals', 'balance', 'selectors'];
+    for (const id of checkIds) {
+      const item = report.results.find((r) => r.id === id);
+      assert.ok(item, `Check ${id} must exist`);
+      assert.equal(item.status, 'warn', `Check ${id} must have status warn`);
+      assert.equal(item.reason, simWarning, `Check ${id} reason must match simulation warning`);
+    }
+
+    doctor.dispose();
+  } finally {
+    globalThis.fetch = prevFetch;
+    cleanup();
+  }
+});
+
+test('Setup Doctor in LIVE mode treats roundId "LIVE-1" as not read warning', async () => {
+  const {cleanup} = setupDom();
+  const prevFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async () => new Response(JSON.stringify({status: 'ok'}), {status: 200})) as typeof fetch;
+
+    const snap = makeGoodSnapshot();
+    snap.mode = 'LIVE';
+    snap.roundId = 'LIVE-1';
+    snap.live.externalRoundId = 'LIVE-1';
+
+    const doctor = createSetupDoctorCard({
+      getSnapshot: () => snap,
+      timerCheckDelayMs: 10,
+    });
+
+    const report = await doctor.runChecks();
+    const timerItem = report.results.find((r) => r.id === 'roundTimer');
+
+    assert.ok(timerItem);
+    assert.equal(timerItem.status, 'warn');
+    assert.match(timerItem.reason, /Round ID ya timer read nahi ho raha/);
+    assert.equal(report.isReady, false);
+
+    doctor.dispose();
+  } finally {
+    globalThis.fetch = prevFetch;
+    cleanup();
+  }
+});
+
+test('Setup Doctor renders red line banner in DOM in SIMULATION mode', async () => {
+  const {document, cleanup} = setupDom();
+  const prevFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async () => new Response(JSON.stringify({status: 'ok'}), {status: 200})) as typeof fetch;
+
+    const mount = document.getElementById('mount')!;
+    const snap = makeGoodSnapshot();
+    snap.mode = 'SIMULATION';
+
+    const doctor = createSetupDoctorCard({
+      getSnapshot: () => snap,
+      timerCheckDelayMs: 10,
+    });
+    doctor.renderTo(mount);
+
+    await doctor.runChecks();
+
+    const banner = mount.querySelector('.doctor-sim-banner');
+    assert.ok(banner, 'Red banner must be rendered in DOM');
+    assert.match(banner.textContent || '', /Dashboard abhi SIMULATION mode me hai — ye report up365 ki nahi hai\./);
+
+    doctor.dispose();
+  } finally {
+    globalThis.fetch = prevFetch;
+    cleanup();
+  }
+});
+
