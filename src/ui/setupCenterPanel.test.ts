@@ -35,6 +35,7 @@ function makeBootstrapState(overrides?: Partial<SetupBootstrapState>): SetupBoot
   return {
     needsMasterAdmin: false,
     setupTokenRequired: false,
+    require2fa: true,
     ephemeralDiskWarning: null,
     authenticated: true,
     user: {

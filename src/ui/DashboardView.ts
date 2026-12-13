@@ -38,6 +38,7 @@ export interface DashboardCallbacks {
   onEnterXR?: () => void;
   setupClient?: SetupClient;
   authUser?: SetupUserPublic | null;
+  require2fa?: boolean;
   onLogout?: () => void | Promise<void>;
 }
 
@@ -199,6 +200,7 @@ export class DashboardView {
       },
       onToggleFullView: () => this.toggleFullView(),
       user: this.callbacks.authUser ?? null,
+      require2fa: this.callbacks.require2fa,
       onLogout: async () => {
         if (this.callbacks.onLogout) {
           await this.callbacks.onLogout();

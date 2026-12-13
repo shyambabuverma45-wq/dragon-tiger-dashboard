@@ -2847,6 +2847,19 @@ body.ai-drawer-open {
   font-size: 0.74rem;
 }
 
+.header-2fa-off-banner {
+  padding: 4px 12px;
+  margin-top: 4px;
+  border-radius: var(--radius-sm);
+  background: var(--warning-bg);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  color: #fcd34d;
+  font-size: 0.76rem;
+  font-weight: 600;
+  text-align: center;
+  line-height: 1.35;
+}
+
 /* ---------- Full-Screen Home Login & 2FA Gate ---------- */
 .home-login-backdrop {
   min-height: 100dvh;

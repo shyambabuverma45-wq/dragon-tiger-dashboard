@@ -29,24 +29,24 @@ Requires **Node.js 22 or newer**.
 | `npm run preview` | `vite preview` | Preview the built `dist/` bundle locally |
 | `npm run clean` | `rm -rf dist` | Remove the production `dist/` directory |
 | `npm run lint` | `tsc --noEmit` | Run strict TypeScript type-checking across frontend, server, and tests |
-| `npm test` | `node --experimental-strip-types --test ...` | Run all **168 tests** across all 15 test files (0 skipped) |
+| `npm test` | `node --experimental-strip-types --test ...` | Run all **171 tests** across all 15 test files (0 skipped) |
 | `npm run test:core` | `node --experimental-strip-types --test ...` | Run core engine & strategy tests (`botInsight`, `rtpReport`, `sideBets`, `supervisor`) |
 
-### Test Suite Breakdown (`168` Total Tests)
+### Test Suite Breakdown (`171` Total Tests)
 
 | Test File | Count | Coverage |
 | --- | --- | --- |
 | `src/engine/decideBet.test.ts` | 28 | Core `decideBet`, Lowest/Exposure strategies, safety caps, tie refunds, live settlement |
 | `src/engine/sideBets.test.ts` | 16 | 35 side-bet markets, Big/Small/Odd/Even/Red/Black/Suited Tie payouts & brute-force probability checks |
 | `src/engine/autoDetect.test.ts` | 16 | Card parsing, side-bet DOM selector reading (all markets flagged `unverified`), auto-handshake & live side-bet safety |
-| `src/ui/homeLoginPage.test.ts` | 8 | Home Login gate, Create Master Admin + Setup Token flow, 6-digit TOTP paste/auto-submit, mandatory QR 2FA setup & wipe, 401/idle auto-logout, Header badge |
+| `src/ui/homeLoginPage.test.ts` | 10 | Home Login gate, Create Master Admin + Setup Token flow, optional `REQUIRE_2FA` mode & Header banner, 6-digit TOTP paste/auto-submit, mandatory QR 2FA setup & wipe, 401/idle auto-logout |
 | `src/ui/liveSetupWizard.test.ts` | 10 | Setup wizard flow, Pre-flight gates, API URL building, browser kind detection, and pinging live bridge |
 | `src/ui/setupCenterPanel.test.ts` | 3 | SetupCenterPanel deduplication of Cloudflare 403, ephemeral disk warning banner, browser bridge buttons, and live strip state matching |
 | `src/ui/cardReveal.test.ts` | 6 | Card reveal logic in LIVE mode with 0 points, dealing status, previous round visibility, and highest/lowest bet side comparison |
 | `src/agent/installScript.test.ts` | 6 | Personalized `/install/hbb.user.js` `@match` & `PRESET` injection, validation, headers, and telemetries |
 | `src/agent/exposureRelay.test.ts` | 2 | ExposureRelayStore pool validation, snapshot expiry, auth on POST `/api/exposure/push`, and CORS origin lock |
 | `src/agent/agent.test.ts` | 16 | Agent security policy, path traversal, `/assets/aistudio` 404 block, encryption/auth, tool backups, DOM analysis, session auth, and rate limiting |
-| `src/setup/setup.test.ts` | 27 | Setup Center SQLite DB, AES-256-GCM encryption key enforcement (64-hex & 44-char base64), `MASTER_ADMIN_SETUP_TOKEN`, `.disk-check` & ephemeral disk warning, RBAC, TOTP 2FA, admin & one-time `EMERGENCY_2FA_RESET_ID` recovery, lockout, quick-start, health badges, and connection test |
+| `src/setup/setup.test.ts` | 28 | Setup Center SQLite DB, AES-256-GCM encryption key enforcement (64-hex & 44-char base64), `MASTER_ADMIN_SETUP_TOKEN`, `REQUIRE_2FA` optional/mandatory modes, `.disk-check` & ephemeral disk warning, RBAC, TOTP 2FA, admin & one-time `EMERGENCY_2FA_RESET_ID` recovery, lockout, quick-start, health badges, and connection test |
 | `src/agent/openClawBridge.test.ts` | 3 | OpenClaw HMAC signature computation/verification, config detection, and chat webhook prompt execution |
 | `src/engine/rtpReport.test.ts` | 7 | Theoretical RTP maths, player return for side, tracker vs engine PnL, reset, CSV export, bounded memory, and published RTP parser |
 | `src/engine/botInsight.test.ts` | 7 | HIGH/LOW side detection, countdown, blockers, gap shortfall, 6,000-round High/Low tracker, and bot-side recording |
@@ -93,6 +93,7 @@ Copy `.env.example` to `.env` for local configuration (never commit `.env` or lo
 | `OPENAI_MODEL` | `gpt-4o-mini` | Model ID for the OpenAI-compatible adapter |
 | `SETUP_ENCRYPTION_KEY` | *(empty)* | **Required in `NODE_ENV=production`**: 32-byte AES-256-GCM key as 64 hex chars or 32-byte base64. Generate via `openssl rand -hex 32`. In development only, leaving it unset uses a random per-boot in-memory key with a warning |
 | `MASTER_ADMIN_SETUP_TOKEN` | *(empty)* | **Required in `NODE_ENV=production`**: secret setup token needed on the Create Master Admin screen (`POST /api/setup/auth/bootstrap-admin`) so strangers cannot claim admin after a disk reset. Optional in development |
+| `REQUIRE_2FA` | *(empty = `true`)* | **Hinglish:** `false` = **test mode** (login/signup par 2FA QR screen force nahi hogi, aur `master_admin` ko header me yellow warning banner dikhega; par jis user ne 2FA pehle se ON kiya hai usse 6-digit code phir bhi manga jayega). `true` ya empty = **2FA mandatory** (default) |
 | `RENDER_DISK_MOUNTED` | *(empty)* | Set to `true` after attaching a Render Persistent Disk at `/opt/render/project/src/.agent-data` (otherwise startup & Setup Center display `[DATA WARNING]`) |
 | `MYSQL_URL` | *(empty)* | Optional MySQL URL used only for health check / `app_secrets` encryption key; **does NOT store users, passwords, or 2FA** (those always live in SQLite `.agent-data/setup-center.db`) |
 | `ALLOWED_AGENT_ORIGINS` | *(empty)* | Comma-separated allowed CORS origins for split deployments (wildcards `*` ignored) |
@@ -147,7 +148,7 @@ Dashboard open hone se pehle ek full-screen **Home Login + 2FA gate** aata hai (
 1. **First-time Master Admin banana (`Create Master Admin`):**
    - Pehli baar jab koi admin account nahi hota (`needsMasterAdmin = true`), **Create Master Admin** screen dikhegi.
    - Username aur strong password daalein (**min 10 chars, 1 uppercase, 1 lowercase, 1 number, 1 symbol**). Production (`NODE_ENV=production`) me server par set kiya gaya `MASTER_ADMIN_SETUP_TOKEN` bhi **Setup Token** box me daalna zaroori hoga.
-   - Submit karne ke baad seedha mandatory **2-Factor Authentication (2FA)** setup screen khul jayegi (2FA complete kiye bina dashboard nahi khulega).
+   - Submit karne ke baad seedha mandatory **2-Factor Authentication (2FA)** setup screen khul jayegi (2FA complete kiye bina dashboard nahi khulega) — jab tak server par `REQUIRE_2FA=false` set na ho. Agar `REQUIRE_2FA=false` hai (test mode), to Create Master Admin ya Sign in ke baad seedha dashboard khul jayega aur `master_admin` ko header me `"2FA is OFF (test mode) — set REQUIRE_2FA=true before live use."` yellow banner dikhega (Setup Center me optional **Enable Optional 2FA (TOTP)** button phir bhi available rehta hai, aur jin users ne 2FA ON kiya hai unse 6-digit code zaroor maanga jayega).
 
 2. **Google Authenticator / Authy me QR Scan aur 2FA ON karna:**
    - Apne phone me **Google Authenticator**, **Authy**, ya **Microsoft Authenticator** app kholein.

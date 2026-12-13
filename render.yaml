@@ -2,23 +2,21 @@ services:
   - type: web
     name: dragon-tiger-exposure-bot
     runtime: node
-    plan: starter
+    plan: free
     region: singapore
     buildCommand: npm ci --include=dev && npm run build
     startCommand: node --experimental-strip-types server.ts
     healthCheckPath: /healthz
     autoDeploy: true
-    disk:
-      name: agent-data
-      mountPath: /opt/render/project/src/.agent-data
-      sizeGB: 1
     envVars:
       - key: NODE_ENV
         value: production
       - key: NODE_VERSION
         value: "22"
       - key: RENDER_DISK_MOUNTED
-        value: "true"
+        value: "false"
+      - key: REQUIRE_2FA
+        value: "false"
       - key: SETUP_ENCRYPTION_KEY
         generateValue: true
       - key: MASTER_ADMIN_SETUP_TOKEN

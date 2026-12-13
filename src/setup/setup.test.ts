@@ -731,6 +731,7 @@ async function withRestoredEnv<T>(fn: () => Promise<T> | T): Promise<T> {
     MYSQL_URL: process.env.MYSQL_URL,
     RENDER: process.env.RENDER,
     RENDER_DISK_MOUNTED: process.env.RENDER_DISK_MOUNTED,
+    REQUIRE_2FA: process.env.REQUIRE_2FA,
   };
   try {
     return await fn();
@@ -1980,5 +1981,101 @@ test('RENDER_DISK_MOUNTED=true verifies .disk-check writability cleanly and warn
     }
   });
 });
+
+test('REQUIRE_2FA defaults to true when empty and makes 2FA optional when "false" while still enforcing TOTP for enabled users', async () => {
+  await withRestoredEnv(async () => {
+    delete process.env.REQUIRE_2FA;
+
+    const srv = await startSetupAppServer();
+    const adminClient = new TestHttpClient(srv.baseUrl);
+    const loginClient = new TestHttpClient(srv.baseUrl);
+    const totpUserClient = new TestHttpClient(srv.baseUrl);
+
+    // 1. Empty REQUIRE_2FA -> require2fa = true
+    const bootDefault = await adminClient.req<SetupBootstrapState>('/api/setup/bootstrap');
+    assert.equal(bootDefault.status, 200);
+    assert.equal(bootDefault.json.require2fa, true);
+
+    // 2. REQUIRE_2FA=false -> require2fa = false
+    process.env.REQUIRE_2FA = 'false';
+    const bootOptional = await adminClient.req<SetupBootstrapState>('/api/setup/bootstrap');
+    assert.equal(bootOptional.status, 200);
+    assert.equal(bootOptional.json.require2fa, false);
+
+    // Create Master Admin without enabling 2FA
+    const adminCreated = await adminClient.req<SetupBootstrapState>('/api/setup/auth/bootstrap-admin', {
+      method: 'POST',
+      body: {username: 'master_opt_1', password: 'StrongHouse!Password99'},
+    });
+    assert.equal(adminCreated.status, 201);
+    assert.equal(adminCreated.json.require2fa, false);
+    assert.equal(adminCreated.json.authenticated, true);
+    assert.equal(adminCreated.json.user?.totpEnabled, false);
+
+    // User without 2FA logs in without totpCode
+    const no2faLogin = await loginClient.req<SetupBootstrapState>('/api/setup/auth/login', {
+      method: 'POST',
+      body: {username: 'master_opt_1', password: 'StrongHouse!Password99'},
+    });
+    assert.equal(no2faLogin.status, 200);
+    assert.equal(no2faLogin.json.authenticated, true);
+    assert.equal(no2faLogin.json.require2fa, false);
+
+    // Create an operator and enable 2FA on that user
+    const opRes = await adminClient.req('/api/setup/users', {
+      method: 'POST',
+      body: {username: 'op_with_2fa', password: 'OpStrong!Password99', role: 'operator'},
+    });
+    assert.equal(opRes.status, 201);
+
+    const opFirstLogin = await totpUserClient.req<SetupBootstrapState>('/api/setup/auth/login', {
+      method: 'POST',
+      body: {username: 'op_with_2fa', password: 'OpStrong!Password99'},
+    });
+    assert.equal(opFirstLogin.status, 200);
+    totpUserClient.csrfToken = opFirstLogin.json.csrfToken;
+
+    const begin2fa = await totpUserClient.req<{ok: boolean; secret: string}>('/api/setup/auth/2fa/begin', {
+      method: 'POST',
+      body: {},
+    });
+    assert.equal(begin2fa.status, 200);
+    const code1 = computeTotpCode(begin2fa.json.secret);
+    const confirm2fa = await totpUserClient.req<SetupBootstrapState>('/api/setup/auth/2fa/confirm', {
+      method: 'POST',
+      body: {code: code1},
+    });
+    assert.equal(confirm2fa.status, 200);
+    assert.equal(confirm2fa.json.user?.totpEnabled, true);
+
+    await totpUserClient.req('/api/setup/auth/logout', {method: 'POST', body: {}});
+
+    // With REQUIRE_2FA=false, user with totpEnabled=true MUST STILL provide 6-digit code
+    const missingCodeLogin = await totpUserClient.req<{error: string; requiresTotp?: boolean}>(
+      '/api/setup/auth/login',
+      {
+        method: 'POST',
+        body: {username: 'op_with_2fa', password: 'OpStrong!Password99'},
+      }
+    );
+    assert.equal(missingCodeLogin.status, 401);
+    assert.equal(missingCodeLogin.json.requiresTotp, true);
+
+    const validCodeLogin = await totpUserClient.req<SetupBootstrapState>('/api/setup/auth/login', {
+      method: 'POST',
+      body: {
+        username: 'op_with_2fa',
+        password: 'OpStrong!Password99',
+        totpCode: computeTotpCode(begin2fa.json.secret),
+      },
+    });
+    assert.equal(validCodeLogin.status, 200);
+    assert.equal(validCodeLogin.json.authenticated, true);
+    assert.equal(validCodeLogin.json.user?.totpEnabled, true);
+
+    srv.controllerDispose();
+  });
+});
+
 
 

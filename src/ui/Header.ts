@@ -10,6 +10,7 @@ export interface HeaderElements {
   setAIStatus: (state: AgentConnectionState, label: string) => void;
   setFullViewState: (isFullView: boolean) => void;
   setUser: (user: HeaderAuthUser | null) => void;
+  setRequire2fa: (require2fa: boolean) => void;
 }
 
 export interface HeaderCallbacks {
@@ -19,6 +20,7 @@ export interface HeaderCallbacks {
   onToggleFullView?: () => void;
   onLogout?: () => void | Promise<void>;
   user?: HeaderAuthUser | null;
+  require2fa?: boolean;
 }
 
 export function createHeader(
@@ -71,6 +73,7 @@ export function createHeader(
         </div>
       </div>
     </div>
+    <div class="header-2fa-off-banner hidden" role="status" data-h="twoFaOffBanner">2FA is OFF (test mode) — set REQUIRE_2FA=true before live use.</div>
     <progress class="timer-progress" max="100" value="100" aria-label="Round timer remaining" data-h="timerProgress"></progress>
   `;
 
@@ -96,23 +99,36 @@ export function createHeader(
   const userRole = q('userRole');
   const user2faBadge = q('user2faBadge');
   const logoutBtn = q<HTMLButtonElement>('logoutBtn');
+  const twoFaOffBanner = q('twoFaOffBanner');
 
-  const applyUser = (user: HeaderAuthUser | null) => {
-    if (!userChip) return;
-    if (!user) {
-      userChip.classList.add('hidden');
-      userName.textContent = '';
-      userRole.textContent = '';
-      user2faBadge.classList.add('hidden');
-      return;
-    }
-    userChip.classList.remove('hidden');
-    userName.textContent = user.username;
-    userRole.textContent = user.role;
-    user2faBadge.classList.toggle('hidden', !user.totpEnabled);
+  let currentUser: HeaderAuthUser | null = callbacks.user ?? null;
+  let currentRequire2fa = callbacks.require2fa !== false;
+
+  const updateTwoFaOffBanner = () => {
+    if (!twoFaOffBanner) return;
+    const show = !currentRequire2fa && currentUser?.role === 'master_admin';
+    twoFaOffBanner.classList.toggle('hidden', !show);
   };
 
-  applyUser(callbacks.user ?? null);
+  const applyUser = (user: HeaderAuthUser | null) => {
+    currentUser = user;
+    if (userChip) {
+      if (!user) {
+        userChip.classList.add('hidden');
+        userName.textContent = '';
+        userRole.textContent = '';
+        user2faBadge.classList.add('hidden');
+      } else {
+        userChip.classList.remove('hidden');
+        userName.textContent = user.username;
+        userRole.textContent = user.role;
+        user2faBadge.classList.toggle('hidden', !user.totpEnabled);
+      }
+    }
+    updateTwoFaOffBanner();
+  };
+
+  applyUser(currentUser);
 
   simBtn.addEventListener('click', () => callbacks.onModeChange('SIMULATION'));
   liveBtn.addEventListener('click', () => callbacks.onModeChange('LIVE'));
@@ -132,6 +148,10 @@ export function createHeader(
   return {
     root: container,
     setUser: applyUser,
+    setRequire2fa(require2fa: boolean) {
+      currentRequire2fa = require2fa !== false;
+      updateTwoFaOffBanner();
+    },
     setFullViewState(isFullView: boolean) {
       if (fullViewIcon && fullViewLabel) {
         fullViewIcon.textContent = isFullView ? '🗗' : '⛶';

@@ -66,6 +66,7 @@ function makeState(overrides?: Partial<SetupBootstrapState>): SetupBootstrapStat
   return {
     needsMasterAdmin: false,
     setupTokenRequired: false,
+    require2fa: true,
     ephemeralDiskWarning: null,
     authenticated: false,
     user: null,
@@ -602,5 +603,160 @@ test('needsMasterAdmin = true with setupTokenRequired = true renders Setup Token
     cleanup();
   }
 });
+
+test('require2fa = false enters dashboard without forcing 2FA setup on Create Master Admin, Sign in, and bootstrap', async () => {
+  const {document, cleanup} = setupDom();
+  try {
+    const mount = document.getElementById('mount')!;
+    const client = new SetupClient({apiBase: 'https://dash.example.com'});
+    let begin2faCalls = 0;
+    client.begin2FA = async () => {
+      begin2faCalls += 1;
+      return {ok: true, secret: 'JBSWY3DPEHPK3PXP', otpauthUri: 'otpauth://totp/x'};
+    };
+    client.createMasterAdmin = async () =>
+      makeState({
+        needsMasterAdmin: false,
+        require2fa: false,
+        authenticated: true,
+        user: makeUser(false),
+        csrfToken: 'csrf-opt-1',
+      });
+
+    let authedCount = 0;
+    const page = createHomeLoginPage(mount, {
+      client,
+      initialState: makeState({needsMasterAdmin: true, require2fa: false}),
+      confirmTransitionMs: 0,
+      onAuthenticated: () => {
+        authedCount += 1;
+      },
+    });
+
+    mount.querySelector<HTMLInputElement>('[data-hl="username"]')!.value = 'master_01';
+    mount.querySelector<HTMLInputElement>('[data-hl="password"]')!.value = 'StrongPass!99';
+    mount.querySelector<HTMLInputElement>('[data-hl="confirmPassword"]')!.value = 'StrongPass!99';
+    mount
+      .querySelector<HTMLFormElement>('[data-form="hl-bootstrap-admin"]')!
+      .dispatchEvent(new document.defaultView!.Event('submit', {bubbles: true, cancelable: true}));
+    await new Promise((r) => setTimeout(r, 25));
+
+    assert.equal(authedCount, 1, 'Create Master Admin with require2fa=false must enter dashboard directly');
+    assert.equal(begin2faCalls, 0, 'begin2FA must not be forced when require2fa=false');
+    page.dispose();
+
+    // Sign in with require2fa = false and totpEnabled = false -> direct dashboard
+    client.login = async () =>
+      makeState({
+        require2fa: false,
+        authenticated: true,
+        user: makeUser(false),
+        csrfToken: 'csrf-opt-2',
+      });
+    const page2 = createHomeLoginPage(mount, {
+      client,
+      initialState: makeState({needsMasterAdmin: false, require2fa: false, authenticated: false}),
+      confirmTransitionMs: 0,
+      onAuthenticated: () => {
+        authedCount += 1;
+      },
+    });
+    mount.querySelector<HTMLInputElement>('[data-hl="username"]')!.value = 'master_01';
+    mount.querySelector<HTMLInputElement>('[data-hl="password"]')!.value = 'StrongPass!99';
+    mount
+      .querySelector<HTMLFormElement>('[data-form="hl-login"]')!
+      .dispatchEvent(new document.defaultView!.Event('submit', {bubbles: true, cancelable: true}));
+    await new Promise((r) => setTimeout(r, 25));
+
+    assert.equal(authedCount, 2, 'Sign in without 2FA enabled must enter dashboard when require2fa=false');
+    assert.equal(begin2faCalls, 0);
+    page2.dispose();
+
+    // Already authenticated bootstrap with totpEnabled = false and require2fa = false -> passes gate
+    client.bootstrap = async () =>
+      makeState({
+        require2fa: false,
+        authenticated: true,
+        user: makeUser(false),
+        csrfToken: 'csrf-opt-3',
+      });
+    const gate = await mountAuthGate(mount, {
+      client,
+      confirmTransitionMs: 0,
+      onAuthenticated: () => {
+        authedCount += 1;
+      },
+    });
+    assert.equal(authedCount, 3, 'Authenticated user with totpEnabled=false passes gate when require2fa=false');
+    gate.dispose();
+  } finally {
+    cleanup();
+  }
+});
+
+test('require2fa = false still asks 6-digit code if user already has 2FA enabled, and Header shows banner only for master_admin', async () => {
+  const {document, cleanup} = setupDom();
+  try {
+    const mount = document.getElementById('mount')!;
+    const client = new SetupClient({apiBase: 'https://dash.example.com'});
+    client.login = async (_u, _p, totpCode) => {
+      if (!totpCode) {
+        throw new SetupApiError('2FA verification code is required.', 401, {requiresTotp: true});
+      }
+      return makeState({
+        require2fa: false,
+        authenticated: true,
+        user: makeUser(true),
+        csrfToken: 'csrf-opt-totp',
+      });
+    };
+
+    let authedState: SetupBootstrapState | null = null;
+    const page = createHomeLoginPage(mount, {
+      client,
+      initialState: makeState({needsMasterAdmin: false, require2fa: false, authenticated: false}),
+      confirmTransitionMs: 0,
+      onAuthenticated: (st) => {
+        authedState = st;
+      },
+    });
+
+    mount.querySelector<HTMLInputElement>('[data-hl="username"]')!.value = 'master_01';
+    mount.querySelector<HTMLInputElement>('[data-hl="password"]')!.value = 'StrongPass!99';
+    mount
+      .querySelector<HTMLFormElement>('[data-form="hl-login"]')!
+      .dispatchEvent(new document.defaultView!.Event('submit', {bubbles: true, cancelable: true}));
+    await new Promise((r) => setTimeout(r, 25));
+
+    assert.equal(authedState, null);
+    assert.equal(mount.querySelector('[data-screen]')?.getAttribute('data-screen'), 'sign-in-totp');
+    page.dispose();
+
+    const hdr = document.getElementById('hdr')!;
+    const header = createHeader(hdr, {
+      onModeChange: () => {},
+      user: makeUser(false),
+      require2fa: false,
+    });
+    const banner = hdr.querySelector('[data-h="twoFaOffBanner"]')!;
+    assert.equal(banner.classList.contains('hidden'), false);
+    assert.equal(
+      banner.textContent,
+      '2FA is OFF (test mode) — set REQUIRE_2FA=true before live use.'
+    );
+
+    // Operator must NOT see the master_admin warning banner
+    header.setUser({username: 'op_01', role: 'operator', totpEnabled: false});
+    assert.equal(banner.classList.contains('hidden'), true);
+
+    // Turning require2fa back on hides the banner for master_admin
+    header.setUser(makeUser(false));
+    header.setRequire2fa(true);
+    assert.equal(banner.classList.contains('hidden'), true);
+  } finally {
+    cleanup();
+  }
+});
+
 
 

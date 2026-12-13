@@ -87,6 +87,12 @@ function computeTotpCycleRemainingSec(nowMs = Date.now()): number {
   return 30 - sec;
 }
 
+function canEnterDashboard(state: SetupBootstrapState | null | undefined): boolean {
+  if (!state?.authenticated || !state.user) return false;
+  if (state.require2fa === false) return true;
+  return Boolean(state.user.totpEnabled);
+}
+
 async function copyTextSafe(value: string): Promise<boolean> {
   try {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -467,7 +473,9 @@ export function createHomeLoginPage(
     card.appendChild(
       createBrandHeader(
         'Create Master Admin',
-        'First-time setup: create the Master Admin account. Mandatory 2FA setup follows next.'
+        currentState?.require2fa === false
+          ? 'First-time setup: create the Master Admin account.'
+          : 'First-time setup: create the Master Admin account. Mandatory 2FA setup follows next.'
       )
     );
     appendBanner(card);
@@ -627,7 +635,7 @@ export function createHomeLoginPage(
           if (disposed) return;
           currentState = nextState;
           banner = null;
-          if (nextState.authenticated && nextState.user?.totpEnabled) {
+          if (canEnterDashboard(nextState)) {
             opts.onAuthenticated(nextState);
           } else {
             void startMandatory2FASetup();
@@ -646,7 +654,7 @@ export function createHomeLoginPage(
           confirmPw = '';
           setupToken = '';
           busy = false;
-          if (!disposed) {
+          if (!disposed && !canEnterDashboard(currentState)) {
             renderCurrentScreen();
           }
         }
@@ -725,7 +733,7 @@ export function createHomeLoginPage(
             pw = '';
             pendingPassword = '';
             currentState = nextState;
-            if (nextState.user?.totpEnabled) {
+            if (canEnterDashboard(nextState)) {
               opts.onAuthenticated(nextState);
               return;
             }
@@ -748,7 +756,7 @@ export function createHomeLoginPage(
           } finally {
             pw = '';
             busy = false;
-            if (!disposed && !(currentState?.authenticated && currentState?.user?.totpEnabled)) {
+            if (!disposed && !canEnterDashboard(currentState)) {
               renderCurrentScreen();
             }
           }
@@ -807,7 +815,7 @@ export function createHomeLoginPage(
           digitBoxes.clear();
           loginStep = 'credentials';
           currentState = nextState;
-          if (nextState.user?.totpEnabled) {
+          if (canEnterDashboard(nextState)) {
             opts.onAuthenticated(nextState);
             return;
           }
@@ -828,7 +836,7 @@ export function createHomeLoginPage(
           code = '';
           digitBoxes.clear();
           busy = false;
-          if (!disposed && !(currentState?.authenticated && currentState?.user?.totpEnabled)) {
+          if (!disposed && !canEnterDashboard(currentState)) {
             renderCurrentScreen();
           }
         }
@@ -1102,7 +1110,7 @@ export function createHomeLoginPage(
       return;
     }
 
-    if (!currentState.user.totpEnabled) {
+    if (currentState.require2fa !== false && !currentState.user.totpEnabled) {
       loginStep = 'credentials';
       pendingPassword = '';
       if (!pendingTotpSecret && !setup2faLoading && !setup2faError && !setup2faSuccessMsg) {
@@ -1205,7 +1213,7 @@ export async function mountAuthGate(
     try {
       const state = await opts.client.bootstrap();
       if (disposed) return;
-      if (state.authenticated && state.user?.totpEnabled) {
+      if (canEnterDashboard(state)) {
         opts.onAuthenticated(state, loginPage);
         return;
       }

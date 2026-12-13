@@ -251,6 +251,7 @@ function startApp(): void {
     activeDashboard = new DashboardView(dashboardRoot, sharedEngine, {
       setupClient,
       authUser: authState.user,
+      require2fa: authState.require2fa,
       onEnterSimulator: () => {
         void launchSimulator();
       },
@@ -285,7 +286,8 @@ function startApp(): void {
       client: setupClient,
       bannerMessage,
       onAuthenticated: (state) => {
-        if (!state.authenticated || !state.user?.totpEnabled) return;
+        if (!state.authenticated || !state.user) return;
+        if (state.require2fa !== false && !state.user.totpEnabled) return;
         launchDashboard(state);
       },
     });
