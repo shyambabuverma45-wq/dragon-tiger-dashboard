@@ -270,6 +270,14 @@ export class DashboardView {
       this.tabPanels.set(id, panel);
     }
 
+    const handleOpenAIReport = (reportText: string) => {
+      this.selectTab('agent');
+      this.openAIAssistant();
+      this.agentPanel.setInitialPrompt?.(
+        `Is Setup Doctor report ko Hinglish me explain karein aur bataiye kya theek karna hai:\n\n${reportText}`
+      );
+    };
+
     this.setupPanel = createSetupCenterPanel(this.tabPanels.get('setup')!, {
       client: this.setupClient,
       onOpenLiveBridge: (siteUrl, openLinkedTab) => {
@@ -278,6 +286,7 @@ export class DashboardView {
         }
         this.selectTab('live');
       },
+      onOpenAIWithReport: handleOpenAIReport,
     });
     this.settingsPanel = createSettingsPanel(this.tabPanels.get('settings')!, this.engine);
     this.auditLog = createAuditLog(this.tabPanels.get('audit')!);
@@ -291,7 +300,8 @@ export class DashboardView {
         this.engine.setLiveDryRun(enabled);
         if (this.latestSnapshot) this.render(this.latestSnapshot);
       },
-      (type) => this.supervisorCard.noteUserCommand(type)
+      (type) => this.supervisorCard.noteUserCommand(type),
+      handleOpenAIReport
     );
     this.learnPanel = createLearnPanel(this.tabPanels.get('learn')!, () => {
       this.selectTab('history');

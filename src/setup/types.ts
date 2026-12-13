@@ -206,6 +206,7 @@ export interface SetupBootstrapState {
   needsMasterAdmin: boolean;
   setupTokenRequired: boolean;
   require2fa: boolean;
+  aiAvailable: boolean;
   ephemeralDiskWarning?: string | null;
   authenticated: boolean;
   user: SetupUserPublic | null;

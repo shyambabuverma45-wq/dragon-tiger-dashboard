@@ -14,6 +14,7 @@ import {createLiveSetupWizard} from './LiveSetupWizard.ts';
 import {createMobileUserscriptCard} from './MobileUserscriptCard.ts';
 import {createSelfTestFeedCard} from './SelfTestFeedCard.ts';
 import {createSetupHealthCard} from './SetupHealthCard.ts';
+import {createSetupDoctorCard} from './SetupDoctorCard.ts';
 import {createSettingTooltip, wireTooltips} from './Tooltip.ts';
 
 export interface LiveBridgeController {
@@ -34,7 +35,8 @@ export function createLiveBridgePanel(
   container: HTMLElement,
   engine: DragonTigerEngine,
   onSetDryRunGuard: (enabled: boolean) => void,
-  onUserLiveCommand?: (type: 'start' | 'stop') => void
+  onUserLiveCommand?: (type: 'start' | 'stop') => void,
+  onOpenAIWithReport?: (reportText: string) => void
 ): LiveBridgeController {
   container.innerHTML = `
     <div class="panel-head">
@@ -46,6 +48,7 @@ export function createLiveBridgePanel(
       </div>
     </div>
     ${!hasVerifiedLiveSideBetSelectors() ? `<div class="state-box state-warn" data-lb="sideBetSafetyWarn" role="status">${LIVE_SIDE_BET_UNVERIFIED_WARNING}</div>` : ''}
+    <div class="learn-item" data-lb="setupDoctorMount"></div>
     <div class="learn-item live-wizard-host" data-lb="wizardMount"></div>
     <div class="learn-item" data-lb="setupHealthMount"></div>
     <div class="learn-item" data-lb="autoSetupMount"></div>
@@ -240,6 +243,11 @@ export function createLiveBridgePanel(
     onSetDryRunGuard,
   });
   const setupHealth = createSetupHealthCard(q('setupHealthMount'));
+  const doctor = createSetupDoctorCard({
+    getSnapshot: () => engine.getSnapshot(),
+    onOpenAIWithReport,
+  });
+  doctor.renderTo(q('setupDoctorMount'));
   const selfTest = createSelfTestFeedCard(
     q('selfTestMount'),
     (origin) => {
@@ -410,6 +418,7 @@ export function createLiveBridgePanel(
     },
     dispose() {
       wizard.dispose();
+      doctor.dispose();
       selfTest.dispose();
       untip();
     },

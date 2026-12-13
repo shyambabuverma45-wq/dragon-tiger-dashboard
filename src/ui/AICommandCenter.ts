@@ -23,6 +23,7 @@ export interface AICommandCenterController {
   onActivated: () => void;
   preloadStatus: () => void;
   setPwaController: (pwa: PwaController) => void;
+  setInitialPrompt?: (prompt: string) => void;
   dispose: () => void;
 }
 
@@ -2014,6 +2015,11 @@ export function createAICommandCenter(
     setPwaController: (pwa: PwaController) => {
       pwaController = pwa;
       renderPwaStatus();
+    },
+    setInitialPrompt: (prompt: string) => {
+      promptInput.value = prompt;
+      promptInput.focus();
+      selectSubTab('chat');
     },
     dispose: () => {
       stopBackgroundPolling();

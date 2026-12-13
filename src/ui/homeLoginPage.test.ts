@@ -67,6 +67,7 @@ function makeState(overrides?: Partial<SetupBootstrapState>): SetupBootstrapStat
     needsMasterAdmin: false,
     setupTokenRequired: false,
     require2fa: true,
+    aiAvailable: true,
     ephemeralDiskWarning: null,
     authenticated: false,
     user: null,

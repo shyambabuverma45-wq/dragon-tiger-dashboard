@@ -29,10 +29,10 @@ Requires **Node.js 22 or newer**.
 | `npm run preview` | `vite preview` | Preview the built `dist/` bundle locally |
 | `npm run clean` | `rm -rf dist` | Remove the production `dist/` directory |
 | `npm run lint` | `tsc --noEmit` | Run strict TypeScript type-checking across frontend, server, and tests |
-| `npm test` | `node --experimental-strip-types --test ...` | Run all **171 tests** across all 15 test files (0 skipped) |
+| `npm test` | `node --experimental-strip-types --test ...` | Run all **175 tests** across all 16 test files (0 skipped) |
 | `npm run test:core` | `node --experimental-strip-types --test ...` | Run core engine & strategy tests (`botInsight`, `rtpReport`, `sideBets`, `supervisor`) |
 
-### Test Suite Breakdown (`171` Total Tests)
+### Test Suite Breakdown (`175` Total Tests)
 
 | Test File | Count | Coverage |
 | --- | --- | --- |
@@ -42,6 +42,7 @@ Requires **Node.js 22 or newer**.
 | `src/ui/homeLoginPage.test.ts` | 10 | Home Login gate, Create Master Admin + Setup Token flow, optional `REQUIRE_2FA` mode & Header banner, 6-digit TOTP paste/auto-submit, mandatory QR 2FA setup & wipe, 401/idle auto-logout |
 | `src/ui/liveSetupWizard.test.ts` | 10 | Setup wizard flow, Pre-flight gates, API URL building, browser kind detection, and pinging live bridge |
 | `src/ui/setupCenterPanel.test.ts` | 3 | SetupCenterPanel deduplication of Cloudflare 403, ephemeral disk warning banner, browser bridge buttons, and live strip state matching |
+| `src/ui/setupDoctor.test.ts` | 4 | Setup Doctor 15-point diagnostic self-check agent (read-only verification, handshake, freshness, ready summary, and zero-bet guarantee) |
 | `src/ui/cardReveal.test.ts` | 6 | Card reveal logic in LIVE mode with 0 points, dealing status, previous round visibility, and highest/lowest bet side comparison |
 | `src/agent/installScript.test.ts` | 6 | Personalized `/install/hbb.user.js` `@match` & `PRESET` injection, validation, headers, and telemetries |
 | `src/agent/exposureRelay.test.ts` | 2 | ExposureRelayStore pool validation, snapshot expiry, auth on POST `/api/exposure/push`, and CORS origin lock |
@@ -177,6 +178,34 @@ Dashboard open hone se pehle ek full-screen **Home Login + 2FA gate** aata hai (
      4. Restart ke baad dashboard par apne username + password se login karein — aapko automatic mandatory **2FA setup (naya QR)** screen dikhegi, use naye phone me scan karke 6-digit code confirm karein.
      5. **Safety:** Ye reset ek ID par sirf **ek hi baar** chalta hai (used ID database me lock ho jaata hai). QR scan aur verify karne ke baad Render → Environment me jakar **dono** (`EMERGENCY_2FA_RESET_USER` aur `EMERGENCY_2FA_RESET_ID`) ko **DELETE** karke Save kar dein.
    - **Note:** Password, TOTP secret, ya 6-digit codes kabhi `localStorage`, `sessionStorage`, ya browser console me save nahi kiye jaate.
+
+---
+
+## Setup Doctor kaise use karein (Hinglish, step by step)
+
+Setup Doctor ek built-in self-check agent hai jo bina koi bet lagaye aapke live setup ke 15 critical parameters ek click me check karta hai:
+
+1. **Kahan milega?** — **Live / Import** tab aur **Setup Center** ke sabse upar bada button dikhega: `🩺 Setup Doctor — Poora Check Karo`.
+2. **Kya check hota hai?** — Ye 15 points check karta hai:
+   - (a) Server health (`/healthz`)
+   - (b) Login & 2FA state (Role & REQUIRE_2FA)
+   - (c) Storage & Render Disk warning
+   - (d) Saved site URL (HTTPS valid)
+   - (e) Userscript handshake (pichle 60s me ping mila ya nahi)
+   - (f) Origin lock (exact match, no wildcard `*`)
+   - (g) Live data freshness (<5s)
+   - (h) Round & timer active
+   - (i) Totals read (Dragon, Tiger, Tie)
+   - (j) Balance vs minBalance
+   - (k) Main bet selectors detected by AutoSetup
+   - (l) Side bets status (unverified warning)
+   - (m) Bot decision dry check (current totals par decideBet simulation)
+   - (n) Safety status (Dry-Run ON, KILL switch OFF)
+   - (o) Idle logout warning (30-min auto-logout notice)
+3. **Report Actions:**
+   - **Dobara check karo:** Live status re-run karne ke liye.
+   - **Report copy karo:** Kisi bhi password, token ya cookie ke bina clean plain-text report copy karne ke liye.
+   - **AI se samjhao:** Agar `GEMINI_API_KEY` set hai, to ye button report ko AI Assistant ko bhej kar Hinglish me samjha deta hai ki kya theek karna hai.
 
 ---
 

@@ -774,6 +774,7 @@ export class SetupBotController {
     const needsMasterAdmin = this.db.needsMasterAdmin();
     const setupTokenRequired = process.env.NODE_ENV === 'production' && needsMasterAdmin;
     const require2fa = (process.env.REQUIRE_2FA ?? '').trim().toLowerCase() !== 'false';
+    const aiAvailable = Boolean(process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY);
     const diskMounted = process.env.RENDER_DISK_MOUNTED === 'true';
     const renderEphemeral = Boolean(process.env.RENDER) && !diskMounted;
     let ephemeralDiskWarning: string | null = null;
@@ -796,6 +797,7 @@ export class SetupBotController {
         needsMasterAdmin,
         setupTokenRequired,
         require2fa,
+        aiAvailable,
         ephemeralDiskWarning: null,
         authenticated: false,
         user: null,
@@ -837,6 +839,7 @@ export class SetupBotController {
       needsMasterAdmin,
       setupTokenRequired,
       require2fa,
+      aiAvailable,
       ephemeralDiskWarning,
       authenticated: true,
       user,

@@ -12,10 +12,12 @@ import type {
 import type {SimulationSnapshot} from '../types.ts';
 import {DEFAULT_SITE_ORIGIN} from './AutoSetupCard.ts';
 import {SetupApiError, SetupClient} from './setupClient.ts';
+import {createSetupDoctorCard} from './SetupDoctorCard.ts';
 
 export interface SetupCenterPanelOptions {
   onOpenLiveBridge?: (siteUrl?: string, openLinkedTab?: boolean) => void;
   client?: SetupClient;
+  onOpenAIWithReport?: (reportText: string) => void;
 }
 
 export interface SetupCenterController {
@@ -60,6 +62,55 @@ export function createSetupCenterPanel(
   opts?: SetupCenterPanelOptions
 ): SetupCenterController {
   const client = opts?.client ?? new SetupClient();
+  const setupDoctor = createSetupDoctorCard({
+    client,
+    getSnapshot: () => latestLiveSnap || ({
+      mode: 'SIMULATION',
+      timeRemaining: 30,
+      phase: 'BETTING',
+      balance: 10000,
+      roundId: '-',
+      dryRun: true,
+      playerStakes: {Dragon: 0, Tiger: 0, Tie: 0},
+      liveCards: {dragon: null, tiger: null},
+      live: {
+        connected: false,
+        stale: true,
+        lastMessageAt: 0,
+        externalRoundId: '-',
+        timer: null,
+        siteUrl: state?.connection.siteUrl || DEFAULT_SITE_ORIGIN,
+        externalOrigin: '',
+        originLocked: false,
+        killed: false,
+        autoSetupReport: null,
+      },
+      settings: {
+        strategy: 'lowest',
+        threshold: 0,
+        lastNSeconds: 8,
+        maxEntriesPerRound: 1,
+        tieBetOnEqual: false,
+        tieBetAmount: 50,
+        maxTieBet: 200,
+        payouts: {Dragon: 2, Tiger: 2, Tie: 9},
+        safety: {
+          maxBetPerRound: 1000,
+          maxDailyLoss: 2500,
+          minBalance: 500,
+          exposureThreshold: 0,
+          circuitBreakerEnabled: true,
+          duplicateEntryProtection: true,
+          staleDataSeconds: 2,
+          betStep: 1,
+          dtTieRefund: 0.5,
+        },
+      },
+      history: [],
+      activeBet: null,
+    } as unknown as SimulationSnapshot),
+    onOpenAIWithReport: opts?.onOpenAIWithReport,
+  });
   let state: SetupBootstrapState | null = null;
   let latestLiveSnap: SimulationSnapshot | null = null;
   let bannerMsg: {kind: 'ok' | 'err'; text: string} | null = null;
@@ -1245,6 +1296,8 @@ export function createSetupCenterPanel(
           <button type="button" class="btn btn-outline btn-sm" data-action="refresh-setup" ${busy ? 'disabled' : ''}>Refresh</button>
         </div>
 
+        <div class="learn-item" data-setup-doctor-mount></div>
+
         <div class="setup-progress-box">
           <div class="setup-progress-top">
             <span><strong>Checklist Progress:</strong> ${s.completedCount} / ${s.totalSteps} steps complete</span>
@@ -1319,6 +1372,7 @@ export function createSetupCenterPanel(
 
     const fill = container.querySelector<HTMLElement>('.setup-progress-fill');
     if (fill) fill.style.width = `${pct}%`;
+    setupDoctor.renderTo(container.querySelector('[data-setup-doctor-mount]')!);
   }
 
   // Event delegation on container
@@ -1743,6 +1797,7 @@ export function createSetupCenterPanel(
     },
     dispose() {
       client.disconnectSocket();
+      setupDoctor.dispose();
     },
   };
 }
