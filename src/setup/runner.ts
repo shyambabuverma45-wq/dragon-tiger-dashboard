@@ -6,8 +6,8 @@ import {
   getEncryptionKeyStatus,
   initializeAutoEncryptionKeySync,
   isCloudRunRuntime,
-  isHex64EncryptionKey,
   isPersistentEncryptionConfigured,
+  tryDecodeExact32ByteKey,
   validateExternalUrl,
 } from './crypto.ts';
 import type {SetupDatabase} from './database.ts';
@@ -120,9 +120,35 @@ export interface DeploymentContext {
   backendVersion: string;
 }
 
+export function checkPersistentDiskWritable(diskDir: string): {ok: boolean; error?: string} {
+  const checkFile = path.join(diskDir, '.disk-check');
+  const marker = `disk-check:${process.pid}:${Date.now()}`;
+  try {
+    fs.mkdirSync(diskDir, {recursive: true});
+    fs.writeFileSync(checkFile, marker, 'utf8');
+    const readBack = fs.readFileSync(checkFile, 'utf8');
+    if (readBack !== marker) {
+      return {ok: false, error: 'Disk check read-back content mismatch.'};
+    }
+    try {
+      fs.unlinkSync(checkFile);
+    } catch {
+      // Write and read succeeded; ignore cleanup error
+    }
+    return {ok: true};
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 export class SetupBotController {
   readonly db: SetupDatabase;
   readonly allowLoopbackForTest: boolean;
+  readonly persistentDiskDir: string;
+  private diskCheckFailed = false;
   private io: SocketIOServer | null = null;
   private lastSelfTest: SelfTestReport | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -165,12 +191,30 @@ export class SetupBotController {
 
   constructor(
     db: SetupDatabase,
-    opts?: {allowLoopbackForTest?: boolean; workspaceRoot?: string}
+    opts?: {allowLoopbackForTest?: boolean; workspaceRoot?: string; persistentDiskDir?: string}
   ) {
     this.db = db;
     this.allowLoopbackForTest = Boolean(opts?.allowLoopbackForTest);
+    this.persistentDiskDir = path.resolve(
+      opts?.persistentDiskDir || path.join(opts?.workspaceRoot || process.cwd(), '.agent-data')
+    );
     const conn = this.db.getConnectionPublic();
     this.liveStrip.connection = conn.status;
+  }
+
+  verifyPersistentDiskAtStartup(): boolean {
+    if (process.env.RENDER_DISK_MOUNTED !== 'true') {
+      this.diskCheckFailed = false;
+      return true;
+    }
+    const res = checkPersistentDiskWritable(this.persistentDiskDir);
+    if (!res.ok) {
+      this.diskCheckFailed = true;
+      console.warn('[DATA WARNING] Persistent disk not writable at .agent-data');
+      return false;
+    }
+    this.diskCheckFailed = false;
+    return true;
   }
 
   setMysqlHealth(health: {
@@ -539,9 +583,9 @@ export class SetupBotController {
     const isCloudRun = isCloudRunRuntime();
     const sqliteFileOnCloudRun = isCloudRun && !mysqlOk && this.db.dbPath !== ':memory:';
     const rawEnvKey = (process.env.SETUP_ENCRYPTION_KEY ?? '').trim();
-    const hasInvalidEnvKey = Boolean(rawEnvKey) && !isHex64EncryptionKey(rawEnvKey);
+    const hasInvalidEnvKey = Boolean(rawEnvKey) && !tryDecodeExact32ByteKey(rawEnvKey);
 
-    // Auto-persist into writable SQLite app_secrets whenever SETUP_ENCRYPTION_KEY is empty OR non-64-hex.
+    // Auto-persist into writable SQLite app_secrets whenever SETUP_ENCRYPTION_KEY is empty OR invalid.
     if (dbOk && this.db.dbPath !== ':memory:') {
       const initialStatus = getEncryptionKeyStatus();
       if (initialStatus !== 'env-strong' || hasInvalidEnvKey) {
@@ -569,7 +613,7 @@ export class SetupBotController {
         case 'env-strong':
           encryptionBadgeStatus = 'ok';
           encryptionDetail =
-            'Status: env-strong — 64-hex 32-byte key active from SETUP_ENCRYPTION_KEY environment variable.';
+            'Status: env-strong — 32-byte key (64-hex or base64) active from SETUP_ENCRYPTION_KEY environment variable.';
           break;
         case 'auto-persistent':
           encryptionBadgeStatus = 'ok';
@@ -588,7 +632,7 @@ export class SetupBotController {
             'Status: ephemeral — database unavailable, using temporary in-memory key (secrets will reset on restart).';
           encryptionInstruction = hasInvalidEnvKey
             ? invalidKeyWarning
-            : 'ठीक कैसे करें: लिखने योग्य .agent-data डेटाबेस सुनिश्चित करें या 64 hex अक्षरों की SETUP_ENCRYPTION_KEY सेट करें।';
+            : 'ठीक कैसे करें: लिखने योग्य .agent-data डेटाबेस सुनिश्चित करें या 64 hex / 32-byte base64 की SETUP_ENCRYPTION_KEY सेट करें।';
           break;
         case 'dev':
         default:
@@ -597,7 +641,7 @@ export class SetupBotController {
             'Status: dev — development per-boot ephemeral key active (not persistent across restarts).';
           encryptionInstruction = hasInvalidEnvKey
             ? invalidKeyWarning
-            : 'ठीक कैसे करें: SETUP_ENCRYPTION_KEY खाली रखकर लिखने योग्य SQLite DB (.agent-data/setup-center.db) इस्तेमाल करें या 64 hex key सेट करें।';
+            : 'ठीक कैसे करें: SETUP_ENCRYPTION_KEY खाली रखकर लिखने योग्य SQLite DB (.agent-data/setup-center.db) इस्तेमाल करें या 64 hex / 32-byte base64 key सेट करें।';
           break;
       }
     }
@@ -728,6 +772,20 @@ export class SetupBotController {
   ): SetupBootstrapState {
     const authenticated = Boolean(user);
     const needsMasterAdmin = this.db.needsMasterAdmin();
+    const setupTokenRequired = process.env.NODE_ENV === 'production' && needsMasterAdmin;
+    const diskMounted = process.env.RENDER_DISK_MOUNTED === 'true';
+    const renderEphemeral = Boolean(process.env.RENDER) && !diskMounted;
+    let ephemeralDiskWarning: string | null = null;
+    if (authenticated && user?.role === 'master_admin') {
+      if (diskMounted) {
+        ephemeralDiskWarning = this.diskCheckFailed
+          ? '[DATA WARNING] Persistent disk not writable at .agent-data'
+          : null;
+      } else if (renderEphemeral) {
+        ephemeralDiskWarning =
+          '[DATA WARNING] Users, passwords and 2FA are stored in SQLite on a temporary disk and will be lost on restart. Add a Render Persistent Disk at /opt/render/project/src/.agent-data and set RENDER_DISK_MOUNTED=true.';
+      }
+    }
     const deploymentHealth = this.getDeploymentHealth(deployCtx);
     const evalRes = this.evaluateSteps(authenticated, deploymentHealth);
 
@@ -735,6 +793,8 @@ export class SetupBotController {
     if (!authenticated) {
       return {
         needsMasterAdmin,
+        setupTokenRequired,
+        ephemeralDiskWarning: null,
         authenticated: false,
         user: null,
         csrfToken,
@@ -773,6 +833,8 @@ export class SetupBotController {
 
     return {
       needsMasterAdmin,
+      setupTokenRequired,
+      ephemeralDiskWarning,
       authenticated: true,
       user,
       csrfToken,

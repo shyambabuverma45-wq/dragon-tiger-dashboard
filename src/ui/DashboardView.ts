@@ -29,11 +29,16 @@ import {createSetupCenterPanel, type SetupCenterController} from './SetupCenterP
 import {createRtpReportPanel, type RtpReportPanelController} from './RtpReportPanel.ts';
 import {createAutopilotCard, type AutopilotCardController} from './AutopilotCard.ts';
 import {createSupervisorCard, type SupervisorCardController} from './SupervisorCard.ts';
+import type {SetupUserPublic} from '../setup/types.ts';
+import {SetupClient} from './setupClient.ts';
 import {createApiInspectorPanel, type ApiInspectorController} from './ApiInspectorPanel.ts';
 
 export interface DashboardCallbacks {
   onEnterSimulator: () => void;
   onEnterXR?: () => void;
+  setupClient?: SetupClient;
+  authUser?: SetupUserPublic | null;
+  onLogout?: () => void | Promise<void>;
 }
 
 type TabId = 'setup' | 'settings' | 'audit' | 'history' | 'rtp' | 'live' | 'learn' | 'agent' | 'health' | 'inspector';
@@ -42,6 +47,7 @@ export class DashboardView {
   private root: HTMLElement;
   private engine: DragonTigerEngine;
   private callbacks: DashboardCallbacks;
+  private setupClient: SetupClient;
   private unsubscribe: (() => void) | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private latestSnapshot: SimulationSnapshot | null = null;
@@ -101,6 +107,7 @@ export class DashboardView {
     this.root = root;
     this.engine = engine;
     this.callbacks = callbacks;
+    this.setupClient = callbacks.setupClient ?? new SetupClient();
     this.buildDOM();
     this.unsubscribe = this.engine.subscribe((snap) => this.render(snap));
     document.addEventListener('fullscreenchange', this.onFullscreenChange);
@@ -191,6 +198,16 @@ export class DashboardView {
         this.callbacks.onEnterSimulator();
       },
       onToggleFullView: () => this.toggleFullView(),
+      user: this.callbacks.authUser ?? null,
+      onLogout: async () => {
+        if (this.callbacks.onLogout) {
+          await this.callbacks.onLogout();
+          return;
+        }
+        await this.setupClient.logout().catch(() => {});
+        this.setupClient.disconnectSocket();
+        window.location.reload();
+      },
     });
     this.alerts = createAlertBanner(
       m('alerts'),
@@ -252,6 +269,7 @@ export class DashboardView {
     }
 
     this.setupPanel = createSetupCenterPanel(this.tabPanels.get('setup')!, {
+      client: this.setupClient,
       onOpenLiveBridge: (siteUrl, openLinkedTab) => {
         if (siteUrl) {
           this.livePanel.focusSiteOrigin(siteUrl, openLinkedTab);

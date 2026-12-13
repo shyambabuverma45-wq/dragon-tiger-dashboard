@@ -729,6 +729,8 @@ async function withRestoredEnv<T>(fn: () => Promise<T> | T): Promise<T> {
     K_SERVICE: process.env.K_SERVICE,
     K_REVISION: process.env.K_REVISION,
     MYSQL_URL: process.env.MYSQL_URL,
+    RENDER: process.env.RENDER,
+    RENDER_DISK_MOUNTED: process.env.RENDER_DISK_MOUNTED,
   };
   try {
     return await fn();
@@ -1364,6 +1366,619 @@ test('/api/exposure/push hydrates SetupBotController after Cloudflare 403 and au
   });
 });
 
+test("master_admin can reset another user's 2FA with correct password + TOTP code, revoking sessions & logging audit", async () => {
+  const srv = await startSetupAppServer();
+  const adminClient = new TestHttpClient(srv.baseUrl);
+  const targetClient = new TestHttpClient(srv.baseUrl);
 
+  const bootAdmin = await adminClient.req<SetupBootstrapState>('/api/setup/auth/bootstrap-admin', {
+    method: 'POST',
+    body: {username: 'master_rec_1', password: 'StrongHouse!Password99'},
+  });
+  assert.equal(bootAdmin.status, 201);
+  const adminId = bootAdmin.json.user!.id;
+
+  const adminBegin = await adminClient.req<{secret: string}>('/api/setup/auth/2fa/begin', {method: 'POST'});
+  assert.equal(adminBegin.status, 200);
+  const adminTotp = computeTotpCode(adminBegin.json.secret);
+  const adminConfirm = await adminClient.req<SetupBootstrapState>('/api/setup/auth/2fa/confirm', {
+    method: 'POST',
+    body: {code: adminTotp},
+  });
+  assert.equal(adminConfirm.status, 200);
+
+  // Create target operator user & enable their 2FA
+  const createdOp = await adminClient.req<SetupBootstrapState>('/api/setup/users', {
+    method: 'POST',
+    body: {username: 'op_lost_phone', password: 'OpStrong!Password99', role: 'operator'},
+  });
+  assert.equal(createdOp.status, 201);
+  const targetUser = createdOp.json.users.find((u) => u.username === 'op_lost_phone')!;
+  assert.ok(targetUser);
+
+  const targetLogin = await targetClient.req<SetupBootstrapState>('/api/setup/auth/login', {
+    method: 'POST',
+    body: {username: 'op_lost_phone', password: 'OpStrong!Password99'},
+  });
+  assert.equal(targetLogin.status, 200);
+  const targetBegin = await targetClient.req<{secret: string}>('/api/setup/auth/2fa/begin', {method: 'POST'});
+  assert.equal(targetBegin.status, 200);
+  const targetConfirm = await targetClient.req<SetupBootstrapState>('/api/setup/auth/2fa/confirm', {
+    method: 'POST',
+    body: {code: computeTotpCode(targetBegin.json.secret)},
+  });
+  assert.equal(targetConfirm.status, 200);
+  assert.equal(targetConfirm.json.user?.totpEnabled, true);
+
+  // Admin resets target user's 2FA using admin's own password + current TOTP code
+  const freshAdminCode = computeTotpCode(adminBegin.json.secret);
+  const resetRes = await adminClient.req<SetupBootstrapState>(
+    `/api/setup/users/${targetUser.id}/2fa/reset`,
+    {
+      method: 'POST',
+      body: {password: 'StrongHouse!Password99', totpCode: freshAdminCode},
+    }
+  );
+  assert.equal(resetRes.status, 200);
+  const updatedTarget = resetRes.json.users.find((u) => u.id === targetUser.id)!;
+  assert.equal(updatedTarget.totpEnabled, false);
+  assert.notEqual(adminId, targetUser.id);
+
+  // Target user's existing session was revoked and totp_secret_enc cleared in DB
+  const targetBootAfter = await targetClient.req<SetupBootstrapState>('/api/setup/bootstrap');
+  assert.equal(targetBootAfter.json.authenticated, false);
+  const rawRow = srv.db.sqlDriver.queryOne<{totp_enabled: number; totp_secret_enc: string}>(
+    'SELECT totp_enabled, totp_secret_enc FROM setup_users WHERE id = ?',
+    [targetUser.id]
+  );
+  assert.equal(rawRow?.totp_enabled, 0);
+  assert.equal(rawRow?.totp_secret_enc, '');
+
+  // Audit log recorded the admin reset
+  const resetAudit = resetRes.json.auditLog.find((a) => a.action === 'totp_admin_reset');
+  assert.ok(resetAudit);
+  assert.match(resetAudit.detail, /op_lost_phone/);
+
+  // Next login works with password only (no TOTP prompt) so Screen C can show a new QR
+  const relogin = await targetClient.req<SetupBootstrapState>('/api/setup/auth/login', {
+    method: 'POST',
+    body: {username: 'op_lost_phone', password: 'OpStrong!Password99'},
+  });
+  assert.equal(relogin.status, 200);
+  assert.equal(relogin.json.authenticated, true);
+  assert.equal(relogin.json.user?.totpEnabled, false);
+
+  srv.controllerDispose();
+});
+
+test('POST /api/setup/users/:id/2fa/reset rejects wrong TOTP code', async () => {
+  const srv = await startSetupAppServer();
+  const adminClient = new TestHttpClient(srv.baseUrl);
+
+  await adminClient.req('/api/setup/auth/bootstrap-admin', {
+    method: 'POST',
+    body: {username: 'master_rec_2', password: 'StrongHouse!Password99'},
+  });
+  const adminBegin = await adminClient.req<{secret: string}>('/api/setup/auth/2fa/begin', {method: 'POST'});
+  await adminClient.req('/api/setup/auth/2fa/confirm', {
+    method: 'POST',
+    body: {code: computeTotpCode(adminBegin.json.secret)},
+  });
+
+  const createdOp = await adminClient.req<SetupBootstrapState>('/api/setup/users', {
+    method: 'POST',
+    body: {username: 'op_target_2', password: 'OpStrong!Password99', role: 'operator'},
+  });
+  const targetUser = createdOp.json.users.find((u) => u.username === 'op_target_2')!;
+
+  const wrongCode = computeTotpCode(adminBegin.json.secret) === '000000' ? '111111' : '000000';
+  const badRes = await adminClient.req<{error: string}>(
+    `/api/setup/users/${targetUser.id}/2fa/reset`,
+    {
+      method: 'POST',
+      body: {password: 'StrongHouse!Password99', totpCode: wrongCode},
+    }
+  );
+  assert.equal(badRes.status, 400);
+  assert.match(badRes.json.error, /Invalid 6-digit 2FA/i);
+
+  srv.controllerDispose();
+});
+
+test('POST /api/setup/users/:id/2fa/reset returns 403 for operator and auditor', async () => {
+  const srv = await startSetupAppServer();
+  const adminClient = new TestHttpClient(srv.baseUrl);
+  const opClient = new TestHttpClient(srv.baseUrl);
+  const auditClient = new TestHttpClient(srv.baseUrl);
+
+  const boot = await adminClient.req<SetupBootstrapState>('/api/setup/auth/bootstrap-admin', {
+    method: 'POST',
+    body: {username: 'master_rec_3', password: 'StrongHouse!Password99'},
+  });
+  const masterId = boot.json.user!.id;
+
+  await adminClient.req('/api/setup/users', {
+    method: 'POST',
+    body: {username: 'op_rbac', password: 'OpStrong!Password99', role: 'operator'},
+  });
+  await adminClient.req('/api/setup/users', {
+    method: 'POST',
+    body: {username: 'aud_rbac', password: 'AudStrong!Password99', role: 'auditor'},
+  });
+
+  await opClient.req('/api/setup/auth/login', {
+    method: 'POST',
+    body: {username: 'op_rbac', password: 'OpStrong!Password99'},
+  });
+  const opAttempt = await opClient.req(`/api/setup/users/${masterId}/2fa/reset`, {
+    method: 'POST',
+    body: {password: 'OpStrong!Password99', totpCode: '123456'},
+  });
+  assert.equal(opAttempt.status, 403);
+
+  await auditClient.req('/api/setup/auth/login', {
+    method: 'POST',
+    body: {username: 'aud_rbac', password: 'AudStrong!Password99'},
+  });
+  const audAttempt = await auditClient.req(`/api/setup/users/${masterId}/2fa/reset`, {
+    method: 'POST',
+    body: {password: 'AudStrong!Password99', totpCode: '123456'},
+  });
+  assert.equal(audAttempt.status, 403);
+
+  srv.controllerDispose();
+});
+
+test('POST /api/setup/users/:id/2fa/reset rejects self-reset', async () => {
+  const srv = await startSetupAppServer();
+  const adminClient = new TestHttpClient(srv.baseUrl);
+
+  const boot = await adminClient.req<SetupBootstrapState>('/api/setup/auth/bootstrap-admin', {
+    method: 'POST',
+    body: {username: 'master_rec_4', password: 'StrongHouse!Password99'},
+  });
+  const masterId = boot.json.user!.id;
+  const adminBegin = await adminClient.req<{secret: string}>('/api/setup/auth/2fa/begin', {method: 'POST'});
+  await adminClient.req('/api/setup/auth/2fa/confirm', {
+    method: 'POST',
+    body: {code: computeTotpCode(adminBegin.json.secret)},
+  });
+
+  const selfRes = await adminClient.req<{error: string}>(
+    `/api/setup/users/${masterId}/2fa/reset`,
+    {
+      method: 'POST',
+      body: {
+        password: 'StrongHouse!Password99',
+        totpCode: computeTotpCode(adminBegin.json.secret),
+      },
+    }
+  );
+  assert.equal(selfRes.status, 400);
+  assert.match(selfRes.json.error, /your own 2FA/i);
+
+  srv.controllerDispose();
+});
+
+test('EMERGENCY_2FA_RESET_USER + EMERGENCY_2FA_RESET_ID enforces one-time reset, rejects reused ID, and allows a new ID', async () => {
+  await withRestoredEnv(async () => {
+    delete process.env.EMERGENCY_2FA_RESET_USER;
+    delete process.env.EMERGENCY_2FA_RESET_ID;
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hbb-emerg-2fa-'));
+    const dbPath = path.join(tmpDir, 'setup-center.db');
+    const origWarn = console.warn;
+    const warnings: string[] = [];
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '));
+    };
+
+    try {
+      // Boot 1: create master_admin with 2FA enabled + active session
+      const ctx1 = createAgentExpressApp({
+        workspaceRoot: process.cwd(),
+        setupDbPath: dbPath,
+        setupAllowLoopback: true,
+      });
+      const created = ctx1.setup.db.createMasterAdmin('solo_admin', 'StrongHouse!Password99');
+      assert.equal(created.ok, true);
+      if (!created.ok) return;
+      const sess1 = ctx1.setup.db.createSessionForUser(created.user.id);
+      assert.ok(ctx1.setup.db.getSession(sess1.sessionToken));
+      const begun1 = ctx1.setup.db.beginTotpSetup(created.user.id);
+      assert.equal(begun1.ok, true);
+      if (!begun1.ok) return;
+      const confirmed1 = ctx1.setup.db.confirmTotpSetup(created.user.id, computeTotpCode(begun1.secret));
+      assert.equal(confirmed1.ok, true);
+      ctx1.setup.controller.dispose();
+      ctx1.setup.db.close();
+
+      // Boot 2a: username set WITHOUT EMERGENCY_2FA_RESET_ID -> does nothing
+      warnings.length = 0;
+      process.env.EMERGENCY_2FA_RESET_USER = 'solo_admin';
+      delete process.env.EMERGENCY_2FA_RESET_ID;
+      const ctx2a = createAgentExpressApp({
+        workspaceRoot: process.cwd(),
+        setupDbPath: dbPath,
+        setupAllowLoopback: true,
+      });
+      assert.equal(
+        ctx2a.setup.db.listUsers().find((u) => u.username === 'solo_admin')?.totpEnabled,
+        true
+      );
+      assert.ok(ctx2a.setup.db.getSession(sess1.sessionToken));
+      assert.equal(warnings.some((w) => w.includes('EMERGENCY_2FA_RESET')), false);
+      ctx2a.setup.controller.dispose();
+      ctx2a.setup.db.close();
+
+      // Boot 2b: unknown user + ID -> does nothing and does NOT consume the ID
+      warnings.length = 0;
+      process.env.EMERGENCY_2FA_RESET_USER = 'does_not_exist';
+      process.env.EMERGENCY_2FA_RESET_ID = 'reset-id-1';
+      const ctx2b = createAgentExpressApp({
+        workspaceRoot: process.cwd(),
+        setupDbPath: dbPath,
+        setupAllowLoopback: true,
+      });
+      assert.equal(
+        ctx2b.setup.db.listUsers().find((u) => u.username === 'solo_admin')?.totpEnabled,
+        true
+      );
+      assert.equal(ctx2b.setup.db.getAppSecretMetadata('emergency_2fa_reset_used:reset-id-1').exists, false);
+      ctx2b.setup.controller.dispose();
+      ctx2b.setup.db.close();
+
+      // Boot 3 (first startup with matching user + unused ID): clears 2FA, revokes session, stores used ID
+      warnings.length = 0;
+      process.env.EMERGENCY_2FA_RESET_USER = 'solo_admin';
+      process.env.EMERGENCY_2FA_RESET_ID = 'reset-id-1';
+      const ctx3 = createAgentExpressApp({
+        workspaceRoot: process.cwd(),
+        setupDbPath: dbPath,
+        setupAllowLoopback: true,
+      });
+      const afterReset = ctx3.setup.db.listUsers().find((u) => u.username === 'solo_admin')!;
+      assert.equal(afterReset.totpEnabled, false);
+      const rawRow = ctx3.setup.db.sqlDriver.queryOne<{totp_enabled: number; totp_secret_enc: string}>(
+        'SELECT totp_enabled, totp_secret_enc FROM setup_users WHERE username = ?',
+        ['solo_admin']
+      );
+      assert.equal(rawRow?.totp_enabled, 0);
+      assert.equal(rawRow?.totp_secret_enc, '');
+      assert.equal(ctx3.setup.db.getSession(sess1.sessionToken), null);
+      assert.equal(ctx3.setup.db.getAppSecretMetadata('emergency_2fa_reset_used:reset-id-1').exists, true);
+
+      const emergAudit = ctx3.setup.db.listAuditLog(20).find((a) => a.action === 'totp_emergency_reset');
+      assert.ok(emergAudit);
+      assert.match(emergAudit.detail, /solo_admin/);
+
+      const emergWarnings = warnings.filter((w) => w.includes('EMERGENCY_2FA_RESET_USER'));
+      assert.equal(emergWarnings.length, 1);
+      assert.equal(
+        emergWarnings[0],
+        '[SECURITY] 2FA reset for user solo_admin via EMERGENCY_2FA_RESET_USER. Remove this env var now.'
+      );
+
+      // Re-enable 2FA and open a fresh session before simulating a restart with the SAME ID
+      const sess2 = ctx3.setup.db.createSessionForUser(created.user.id);
+      const begun2 = ctx3.setup.db.beginTotpSetup(created.user.id);
+      assert.equal(begun2.ok, true);
+      if (!begun2.ok) return;
+      const confirmed2 = ctx3.setup.db.confirmTotpSetup(created.user.id, computeTotpCode(begun2.secret));
+      assert.equal(confirmed2.ok, true);
+      ctx3.setup.controller.dispose();
+      ctx3.setup.db.close();
+
+      // Boot 4 (second startup with SAME ID): must NOT reset and must warn about reused ID
+      warnings.length = 0;
+      const ctx4 = createAgentExpressApp({
+        workspaceRoot: process.cwd(),
+        setupDbPath: dbPath,
+        setupAllowLoopback: true,
+      });
+      assert.equal(
+        ctx4.setup.db.listUsers().find((u) => u.username === 'solo_admin')?.totpEnabled,
+        true
+      );
+      assert.ok(ctx4.setup.db.getSession(sess2.sessionToken));
+      assert.ok(
+        warnings.includes('[SECURITY] EMERGENCY_2FA_RESET_ID already used — remove both env vars.')
+      );
+      ctx4.setup.controller.dispose();
+      ctx4.setup.db.close();
+
+      // Boot 5 (new ID): resets 2FA again
+      warnings.length = 0;
+      process.env.EMERGENCY_2FA_RESET_ID = 'reset-id-2';
+      const ctx5 = createAgentExpressApp({
+        workspaceRoot: process.cwd(),
+        setupDbPath: dbPath,
+        setupAllowLoopback: true,
+      });
+      assert.equal(
+        ctx5.setup.db.listUsers().find((u) => u.username === 'solo_admin')?.totpEnabled,
+        false
+      );
+      assert.equal(ctx5.setup.db.getSession(sess2.sessionToken), null);
+      assert.equal(ctx5.setup.db.getAppSecretMetadata('emergency_2fa_reset_used:reset-id-2').exists, true);
+      ctx5.setup.controller.dispose();
+      ctx5.setup.db.close();
+    } finally {
+      console.warn = origWarn;
+      fs.rmSync(tmpDir, {recursive: true, force: true});
+    }
+  });
+});
+
+test('POST /api/setup/auth/bootstrap-admin enforces MASTER_ADMIN_SETUP_TOKEN in production and stays optional in development', async () => {
+  await withRestoredEnv(async () => {
+    process.env.SETUP_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+    const runCase = async (
+      nodeEnv: 'production' | 'development',
+      serverToken: string | undefined,
+      submittedToken: string | undefined,
+      expectedStatus: number,
+      expectedErrorRegex?: RegExp
+    ) => {
+      process.env.NODE_ENV = nodeEnv;
+      if (serverToken === undefined) delete process.env.MASTER_ADMIN_SETUP_TOKEN;
+      else process.env.MASTER_ADMIN_SETUP_TOKEN = serverToken;
+
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hbb-setup-token-'));
+      const dbPath = path.join(tmpDir, 'setup-center.db');
+      let server: http.Server | null = null;
+      try {
+        const ctx = createAgentExpressApp({
+          workspaceRoot: process.cwd(),
+          setupDbPath: dbPath,
+          setupAllowLoopback: true,
+        });
+        server = http.createServer(ctx.app);
+        await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+        const addr = server.address() as {port: number};
+        const client = new TestHttpClient(`http://127.0.0.1:${addr.port}`);
+
+        const boot = await client.req<SetupBootstrapState>('/api/setup/bootstrap');
+        assert.equal(boot.json.setupTokenRequired, nodeEnv === 'production');
+
+        const res = await client.req<SetupBootstrapState & {error?: string}>(
+          '/api/setup/auth/bootstrap-admin',
+          {
+            method: 'POST',
+            body: {
+              username: 'master_tok_1',
+              password: 'StrongHouse!Password99',
+              ...(submittedToken !== undefined ? {setupToken: submittedToken} : {}),
+            },
+          }
+        );
+        assert.equal(res.status, expectedStatus);
+        if (expectedErrorRegex) {
+          assert.match(res.json.error ?? '', expectedErrorRegex);
+        } else if (expectedStatus === 201) {
+          assert.equal(res.json.authenticated, true);
+          assert.equal(res.json.user?.role, 'master_admin');
+        }
+
+        ctx.setup.controller.dispose();
+        ctx.setup.db.close();
+      } finally {
+        if (server) {
+          server.closeAllConnections?.();
+          await new Promise<void>((resolve) => server!.close(() => resolve()));
+        }
+        fs.rmSync(tmpDir, {recursive: true, force: true});
+      }
+    };
+
+    // 1. Production without MASTER_ADMIN_SETUP_TOKEN env var -> 403
+    await runCase(
+      'production',
+      undefined,
+      'anything',
+      403,
+      /Set MASTER_ADMIN_SETUP_TOKEN on the server to create the first Master Admin\./
+    );
+    // 2. Production with wrong setupToken -> 403
+    await runCase('production', 'correct-setup-token-123', 'wrong-token-999', 403);
+    // 3. Production with correct setupToken -> 201
+    await runCase('production', 'correct-setup-token-123', 'correct-setup-token-123', 201);
+    // 4. Development without token -> 201
+    await runCase('development', undefined, undefined, 201);
+  });
+});
+
+test('bootstrap exposes ephemeralDiskWarning only to master_admin when RENDER is set without RENDER_DISK_MOUNTED=true', async () => {
+  await withRestoredEnv(async () => {
+    process.env.NODE_ENV = 'development';
+    process.env.RENDER = 'true';
+    delete process.env.RENDER_DISK_MOUNTED;
+
+    const srv = await startSetupAppServer();
+    const adminClient = new TestHttpClient(srv.baseUrl);
+    const opClient = new TestHttpClient(srv.baseUrl);
+
+    const unauthBoot = await adminClient.req<SetupBootstrapState>('/api/setup/bootstrap');
+    assert.equal(unauthBoot.json.ephemeralDiskWarning, null);
+
+    const adminBoot = await adminClient.req<SetupBootstrapState>('/api/setup/auth/bootstrap-admin', {
+      method: 'POST',
+      body: {username: 'master_disk_1', password: 'StrongHouse!Password99'},
+    });
+    assert.equal(adminBoot.status, 201);
+    assert.match(adminBoot.json.ephemeralDiskWarning ?? '', /\[DATA WARNING\]/);
+    assert.match(adminBoot.json.ephemeralDiskWarning ?? '', /RENDER_DISK_MOUNTED=true/);
+
+    await adminClient.req('/api/setup/users', {
+      method: 'POST',
+      body: {username: 'op_disk_1', password: 'OpStrong!Password99', role: 'operator'},
+    });
+    const opLogin = await opClient.req<SetupBootstrapState>('/api/setup/auth/login', {
+      method: 'POST',
+      body: {username: 'op_disk_1', password: 'OpStrong!Password99'},
+    });
+    assert.equal(opLogin.status, 200);
+    assert.equal(opLogin.json.ephemeralDiskWarning, null);
+
+    process.env.RENDER_DISK_MOUNTED = 'true';
+    const mountedBoot = await adminClient.req<SetupBootstrapState>('/api/setup/bootstrap');
+    assert.equal(mountedBoot.json.ephemeralDiskWarning, null);
+
+    srv.controllerDispose();
+  });
+});
+
+test('Render 44-char base64 SETUP_ENCRYPTION_KEY (with = padding) is accepted in production runtime and deployment-health', async () => {
+  await withRestoredEnv(async () => {
+    delete process.env.MYSQL_URL;
+    delete process.env.K_SERVICE;
+    clearAutoPersistedEncryptionKey();
+
+    // Exact 32-byte key in standard 44-character base64 with '=' padding (Render generateValue format)
+    const renderGeneratedKey = Buffer.from(
+      '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      'hex'
+    ).toString('base64');
+    assert.equal(renderGeneratedKey.length, 44);
+    assert.equal(renderGeneratedKey.endsWith('='), true);
+
+    process.env.NODE_ENV = 'production';
+    process.env.SETUP_ENCRYPTION_KEY = renderGeneratedKey;
+
+    assert.ok(tryDecodeExact32ByteKey(renderGeneratedKey));
+    assert.equal(getEncryptionKeyStatus(process.env), 'env-strong');
+    assert.equal(isPersistentEncryptionConfigured(process.env), true);
+    assert.equal(resolveEncryptionKey(process.env).toString('base64'), renderGeneratedKey);
+
+    const enc = encryptSecret('render-secret-payload');
+    assert.notEqual(enc, 'render-secret-payload');
+    assert.equal(decryptSecret(enc), 'render-secret-payload');
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hbb-b64-key-'));
+    const dbPath = path.join(tmpDir, 'setup-center.db');
+    let server: http.Server | null = null;
+    try {
+      const ctx = createAgentExpressApp({
+        workspaceRoot: process.cwd(),
+        setupDbPath: dbPath,
+        setupAllowLoopback: true,
+      });
+      dbsToClose.push(ctx.setup.db);
+
+      server = http.createServer(ctx.app);
+      await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+      const addr = server.address() as {port: number};
+      const res = await fetch(`http://127.0.0.1:${addr.port}/api/setup/deployment-health`);
+      assert.equal(res.status, 200);
+      const json = (await res.json()) as {
+        items: Array<{key: string; status: string; detail: string; instruction?: string}>;
+      };
+      const encItem = json.items.find((i) => i.key === 'encryption_key');
+      assert.equal(encItem?.status, 'ok');
+      assert.match(encItem?.detail ?? '', /Status: env-strong/);
+      assert.equal(encItem?.instruction, undefined);
+
+      ctx.setup.controller.dispose();
+    } finally {
+      if (server) {
+        server.closeAllConnections?.();
+        await new Promise<void>((resolve) => server!.close(() => resolve()));
+      }
+      for (const db of dbsToClose.splice(0)) db.close();
+      fs.rmSync(tmpDir, {recursive: true, force: true});
+    }
+  });
+});
+
+test('RENDER_DISK_MOUNTED=true verifies .disk-check writability cleanly and warns without crashing if unwritable', async () => {
+  await withRestoredEnv(async () => {
+    delete process.env.MYSQL_URL;
+    process.env.NODE_ENV = 'development';
+    process.env.RENDER = 'true';
+    process.env.RENDER_DISK_MOUNTED = 'true';
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hbb-disk-check-'));
+    const writableDir = path.join(tmpDir, 'writable-disk');
+    const blockingFile = path.join(tmpDir, 'unwritable-disk');
+    fs.writeFileSync(blockingFile, 'not-a-directory', 'utf8');
+
+    const origWarn = console.warn;
+    const warnings: string[] = [];
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '));
+    };
+
+    let serverOk: http.Server | null = null;
+    let serverFail: http.Server | null = null;
+    try {
+      // 1. Writable persistent disk -> passes check, no warning banner
+      const ctxOk = createAgentExpressApp({
+        workspaceRoot: process.cwd(),
+        persistentDiskDir: writableDir,
+        setupDbPath: ':memory:',
+        setupAllowLoopback: true,
+      });
+      dbsToClose.push(ctxOk.setup.db);
+      assert.equal(
+        warnings.includes('[DATA WARNING] Persistent disk not writable at .agent-data'),
+        false
+      );
+
+      serverOk = http.createServer(ctxOk.app);
+      await new Promise<void>((resolve) => serverOk!.listen(0, '127.0.0.1', resolve));
+      const okClient = new TestHttpClient(
+        `http://127.0.0.1:${(serverOk.address() as {port: number}).port}`
+      );
+      const okBoot = await okClient.req<SetupBootstrapState>('/api/setup/auth/bootstrap-admin', {
+        method: 'POST',
+        body: {username: 'master_ok_disk', password: 'StrongHouse!Password99'},
+      });
+      assert.equal(okBoot.status, 201);
+      assert.equal(okBoot.json.ephemeralDiskWarning, null);
+      ctxOk.setup.controller.dispose();
+
+      // 2. Unwritable persistent disk -> logs exact warning without crashing, shows banner to master_admin
+      warnings.length = 0;
+      const ctxFail = createAgentExpressApp({
+        workspaceRoot: process.cwd(),
+        persistentDiskDir: blockingFile,
+        setupDbPath: ':memory:',
+        setupAllowLoopback: true,
+      });
+      dbsToClose.push(ctxFail.setup.db);
+      assert.ok(
+        warnings.includes('[DATA WARNING] Persistent disk not writable at .agent-data')
+      );
+
+      serverFail = http.createServer(ctxFail.app);
+      await new Promise<void>((resolve) => serverFail!.listen(0, '127.0.0.1', resolve));
+      const failClient = new TestHttpClient(
+        `http://127.0.0.1:${(serverFail.address() as {port: number}).port}`
+      );
+      const failBoot = await failClient.req<SetupBootstrapState>('/api/setup/auth/bootstrap-admin', {
+        method: 'POST',
+        body: {username: 'master_fail_disk', password: 'StrongHouse!Password99'},
+      });
+      assert.equal(failBoot.status, 201);
+      assert.equal(
+        failBoot.json.ephemeralDiskWarning,
+        '[DATA WARNING] Persistent disk not writable at .agent-data'
+      );
+      ctxFail.setup.controller.dispose();
+    } finally {
+      console.warn = origWarn;
+      if (serverOk) {
+        serverOk.closeAllConnections?.();
+        await new Promise<void>((resolve) => serverOk!.close(() => resolve()));
+      }
+      if (serverFail) {
+        serverFail.closeAllConnections?.();
+        await new Promise<void>((resolve) => serverFail!.close(() => resolve()));
+      }
+      for (const db of dbsToClose.splice(0)) db.close();
+      fs.rmSync(tmpDir, {recursive: true, force: true});
+    }
+  });
+});
 
 

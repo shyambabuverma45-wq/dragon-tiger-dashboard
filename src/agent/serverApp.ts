@@ -171,6 +171,7 @@ function getRequestHostOrigin(req: Request): string {
 export function createAgentExpressApp(opts?: {
   workspaceRoot?: string;
   dataSubDir?: string;
+  persistentDiskDir?: string;
   router?: ResilientProviderRouter;
   setupDbPath?: string;
   setupAllowLoopback?: boolean;
@@ -178,7 +179,9 @@ export function createAgentExpressApp(opts?: {
   aiRateLimitMax?: number;
 }): AgentServerContext {
   const workspaceRoot = path.resolve(opts?.workspaceRoot || process.cwd());
-  const memory = new ProjectMemoryStore(workspaceRoot, opts?.dataSubDir || '.agent-data');
+  const dataSubDir = opts?.dataSubDir || '.agent-data';
+  const persistentDiskDir = opts?.persistentDiskDir ?? path.join(workspaceRoot, dataSubDir);
+  const memory = new ProjectMemoryStore(workspaceRoot, dataSubDir);
   const bridge = new LocalAgentBridgeChannel();
   const tools = new ToolExecutionEngine(workspaceRoot, memory, bridge);
   const tasks = new AutonomousTaskManager(memory, tools);
@@ -204,10 +207,33 @@ export function createAgentExpressApp(opts?: {
       skipAutoKeyInit: true,
     });
   }
+
+  const emergencyResetUser = process.env.EMERGENCY_2FA_RESET_USER?.trim() || '';
+  const emergencyResetId = process.env.EMERGENCY_2FA_RESET_ID?.trim() || '';
+  if (emergencyResetUser && emergencyResetId) {
+    const resetResult = setupDb.emergencyResetTotpByUsername(
+      emergencyResetUser,
+      emergencyResetId
+    );
+    if (resetResult.status === 'reset') {
+      console.warn(
+        `[SECURITY] 2FA reset for user ${resetResult.username} via EMERGENCY_2FA_RESET_USER. Remove this env var now.`
+      );
+    } else if (resetResult.status === 'already_used') {
+      console.warn(
+        '[SECURITY] EMERGENCY_2FA_RESET_ID already used — remove both env vars.'
+      );
+    }
+  }
+
   const setupController = new SetupBotController(setupDb, {
     workspaceRoot,
+    persistentDiskDir,
     allowLoopbackForTest: opts?.setupAllowLoopback,
   });
+  if (process.env.RENDER_DISK_MOUNTED === 'true') {
+    setupController.verifyPersistentDiskAtStartup();
+  }
   const setup = createSetupRouter({
     db: setupDb,
     controller: setupController,
@@ -1157,9 +1183,9 @@ export async function startAgentServer(port?: number): Promise<void> {
   }
 
 
-  if (process.env.RENDER && !process.env.MYSQL_URL?.trim()) {
+  if (process.env.RENDER && process.env.RENDER_DISK_MOUNTED !== 'true') {
     console.warn(
-      '[RENDER WARNING] Running on Render with ephemeral disk storage and no MYSQL_URL. SQLite database at .agent-data/setup-center.db will be reset on every deploy/restart unless a Render Persistent Disk is mounted at /opt/render/project/src/.agent-data or external MYSQL_URL is configured.'
+      '[DATA WARNING] Users, passwords and 2FA are stored in SQLite on a temporary disk and will be lost on restart. Add a Render Persistent Disk at /opt/render/project/src/.agent-data and set RENDER_DISK_MOUNTED=true.'
     );
   }
 

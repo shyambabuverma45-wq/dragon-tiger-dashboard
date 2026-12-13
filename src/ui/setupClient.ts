@@ -42,9 +42,15 @@ export class SetupClient {
   private csrfToken = '';
   private socket: Socket | null = null;
   private readonly apiBase?: string;
+  private onUnauthorized?: () => void;
 
-  constructor(opts?: {apiBase?: string}) {
+  constructor(opts?: {apiBase?: string; onUnauthorized?: () => void}) {
     this.apiBase = opts?.apiBase;
+    this.onUnauthorized = opts?.onUnauthorized;
+  }
+
+  setOnUnauthorized(cb?: () => void): void {
+    this.onUnauthorized = cb;
   }
 
   private url(routePath: string): string {
@@ -57,6 +63,18 @@ export class SetupClient {
 
   setCsrfToken(token: string): void {
     this.csrfToken = token || '';
+  }
+
+  private notifyIfUnauthorized(url: string, status: number): void {
+    if (status !== 401) return;
+    const isAuthAttempt =
+      url.startsWith('/auth/login') ||
+      url.startsWith('/auth/bootstrap-admin') ||
+      url.startsWith('/auth/logout');
+    if (isAuthAttempt) return;
+    this.csrfToken = '';
+    this.disconnectSocket();
+    this.onUnauthorized?.();
   }
 
   private async request<T>(
@@ -90,6 +108,7 @@ export class SetupClient {
     }
 
     if (!res.ok) {
+      this.notifyIfUnauthorized(url, res.status);
       throw new SetupApiError(
         typeof parsed.error === 'string' ? parsed.error : `Request failed (HTTP ${res.status})`,
         res.status,
@@ -121,7 +140,7 @@ export class SetupClient {
   createMasterAdmin(
     username: string,
     password: string,
-    opts?: {siteUrl?: string; liveAutoBet?: boolean}
+    opts?: {siteUrl?: string; liveAutoBet?: boolean; setupToken?: string}
   ): Promise<SetupBootstrapState> {
     return this.request<SetupBootstrapState>('/auth/bootstrap-admin', {
       method: 'POST',
@@ -130,6 +149,7 @@ export class SetupClient {
         password,
         siteUrl: opts?.siteUrl || undefined,
         liveAutoBet: opts?.liveAutoBet,
+        setupToken: opts?.setupToken || undefined,
       },
     });
   }
@@ -204,6 +224,17 @@ export class SetupClient {
     return this.request(`/users/${id}/toggle`, {
       method: 'POST',
       body: {disabled},
+    });
+  }
+
+  resetUser2FA(
+    id: number,
+    password: string,
+    totpCode: string
+  ): Promise<SetupBootstrapState> {
+    return this.request(`/users/${id}/2fa/reset`, {
+      method: 'POST',
+      body: {password, totpCode},
     });
   }
 
@@ -371,7 +402,10 @@ export class SetupClient {
       credentials: 'include',
       headers: {'X-Requested-With': 'dt-setup-spa'},
     });
-    if (!res.ok) throw new SetupApiError('Failed to export settings.', res.status);
+    if (!res.ok) {
+      this.notifyIfUnauthorized('/export/settings', res.status);
+      throw new SetupApiError('Failed to export settings.', res.status);
+    }
     const blob = await res.blob();
     triggerBlobDownload(blob, 'setup-settings.json');
   }
@@ -381,7 +415,10 @@ export class SetupClient {
       credentials: 'include',
       headers: {'X-Requested-With': 'dt-setup-spa'},
     });
-    if (!res.ok) throw new SetupApiError('Failed to export audit CSV.', res.status);
+    if (!res.ok) {
+      this.notifyIfUnauthorized('/export/audit.csv', res.status);
+      throw new SetupApiError('Failed to export audit CSV.', res.status);
+    }
     const blob = await res.blob();
     triggerBlobDownload(blob, 'setup-audit-log.csv');
   }

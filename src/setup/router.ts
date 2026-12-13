@@ -197,6 +197,25 @@ export function createSetupRouter(opts: {
   // Step 1: First-run Customer Admin creation (with optional Website Link quick-start)
   router.post('/auth/bootstrap-admin', authRateLimiter, async (req, res) => {
     if (!verifyOriginAndCsrf(req, res, false)) return;
+
+    if (process.env.NODE_ENV === 'production') {
+      const expectedSetupToken = (process.env.MASTER_ADMIN_SETUP_TOKEN ?? '').trim();
+      if (!expectedSetupToken) {
+        res.status(403).json({
+          error: 'Set MASTER_ADMIN_SETUP_TOKEN on the server to create the first Master Admin.',
+        });
+        return;
+      }
+      const providedSetupToken =
+        typeof req.body?.setupToken === 'string' ? req.body.setupToken.trim() : '';
+      if (!providedSetupToken || !timingSafeEquals(providedSetupToken, expectedSetupToken)) {
+        res.status(403).json({
+          error: 'Invalid or missing Setup Token for Master Admin creation.',
+        });
+        return;
+      }
+    }
+
     const username = typeof req.body?.username === 'string' ? req.body.username : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const siteUrl = typeof req.body?.siteUrl === 'string' ? req.body.siteUrl.trim() : '';
@@ -388,6 +407,34 @@ export function createSetupRouter(opts: {
       const id = Number(req.params.id);
       const disabled = Boolean(req.body?.disabled);
       const outcome = db.setUserDisabled(sess.user.username, id, disabled);
+      if (!outcome.ok) {
+        res.status(400).json({error: outcome.error});
+        return;
+      }
+      res.json(controller.buildBootstrapState(sess.user, sess.csrfToken, getDeployCtx(req)));
+    }
+  );
+
+  router.post(
+    '/users/:id/2fa/reset',
+    requireAuth(['master_admin']),
+    (req: Request & {setupSession?: SessionRecord | null}, res) => {
+      const sess = req.setupSession!;
+      const targetId = Number(req.params.id);
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const totpCode =
+        typeof req.body?.totpCode === 'string'
+          ? req.body.totpCode
+          : typeof req.body?.code === 'string'
+            ? req.body.code
+            : '';
+      const outcome = db.adminResetUserTotp(
+        sess.user.id,
+        sess.user.username,
+        targetId,
+        password,
+        totpCode
+      );
       if (!outcome.ok) {
         res.status(400).json({error: outcome.error});
         return;

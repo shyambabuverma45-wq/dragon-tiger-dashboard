@@ -70,7 +70,7 @@ export function tryDecodeExact32ByteKey(rawInput: string): Buffer | null {
 
   // Support both standard base64 (+/) and URL-safe base64url (-_) with optional padding.
   const b64Candidate = raw.replace(/-/g, '+').replace(/_/g, '/');
-  if (/^[A-Za-z0-9+/]+=*$/.test(b64Candidate)) {
+  if (/^[A-Za-z0-9+/]+={0,2}$/.test(b64Candidate)) {
     const padLen = (4 - (b64Candidate.length % 4)) % 4;
     const padded = b64Candidate + '='.repeat(padLen);
     try {
@@ -128,10 +128,8 @@ export function getEncryptionKeyStatus(
   const isProcessEnv = env === process.env;
   const raw = unwrapQuotes(env.SETUP_ENCRYPTION_KEY ?? '');
 
-  // (a) Valid 64-hex key (or 32-byte base64 in isolated non-process env checks)
-  const validEnvKey = isProcessEnv
-    ? Boolean(raw && isHex64EncryptionKey(raw))
-    : Boolean(raw && tryDecodeExact32ByteKey(raw));
+  // (a) Valid 32-byte key (64-hex or 44-char base64 / base64url)
+  const validEnvKey = Boolean(raw && tryDecodeExact32ByteKey(raw));
   if (validEnvKey) {
     return 'env-strong';
   }
@@ -170,12 +168,8 @@ export function resolveEncryptionKey(
   const isProd = env.NODE_ENV === 'production';
   const isCloudRun = isCloudRunRuntime(env);
 
-  // (a) Strong 32-byte key from environment (runtime requires valid 64-hex when env === process.env)
-  const exactKey = isProcessEnv
-    ? isHex64EncryptionKey(raw)
-      ? tryDecodeExact32ByteKey(raw)
-      : null
-    : tryDecodeExact32ByteKey(raw);
+  // (a) Strong 32-byte key from environment (64-hex or 32-byte base64)
+  const exactKey = tryDecodeExact32ByteKey(raw);
   if (exactKey) {
     return exactKey;
   }
@@ -199,7 +193,7 @@ export function resolveEncryptionKey(
 
   if (isProcessEnv) {
     return getEphemeralKey(
-      '[SECURITY WARNING] Using ephemeral in-memory AES-256-GCM key because DB auto-persistent key is unavailable and SETUP_ENCRYPTION_KEY is missing or non-64-hex.',
+      '[SECURITY WARNING] Using ephemeral in-memory AES-256-GCM key because DB auto-persistent key is unavailable and SETUP_ENCRYPTION_KEY is missing or invalid.',
       Boolean(dbUnavailableForKey || isProd)
     );
   }
@@ -240,9 +234,7 @@ export async function initializeAutoEncryptionKey(
 ): Promise<{status: EncryptionKeyStatus; created: boolean}> {
   const isProcessEnv = env === process.env;
   const raw = unwrapQuotes(env.SETUP_ENCRYPTION_KEY ?? '');
-  const validEnvKey = isProcessEnv
-    ? Boolean(raw && isHex64EncryptionKey(raw))
-    : Boolean(raw && tryDecodeExact32ByteKey(raw));
+  const validEnvKey = Boolean(raw && tryDecodeExact32ByteKey(raw));
   if (validEnvKey) {
     return {status: 'env-strong', created: false};
   }
@@ -281,9 +273,7 @@ export function initializeAutoEncryptionKeySync(
 ): {status: EncryptionKeyStatus; created: boolean} {
   const isProcessEnv = env === process.env;
   const raw = unwrapQuotes(env.SETUP_ENCRYPTION_KEY ?? '');
-  const validEnvKey = isProcessEnv
-    ? Boolean(raw && isHex64EncryptionKey(raw))
-    : Boolean(raw && tryDecodeExact32ByteKey(raw));
+  const validEnvKey = Boolean(raw && tryDecodeExact32ByteKey(raw));
   if (validEnvKey) {
     return {status: 'env-strong', created: false};
   }

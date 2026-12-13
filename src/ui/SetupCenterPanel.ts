@@ -69,6 +69,7 @@ export function createSetupCenterPanel(
   let confirmTestEntryOpen = false;
   let lastTestEntryResponse: string | null = null;
   let confirmRestoreId: string | null = null;
+  let confirmReset2faUserId: number | null = null;
   let busy = false;
   let initialized = false;
   let lastPushedBridgeAt = 0;
@@ -334,6 +335,12 @@ export function createSetupCenterPanel(
 
     const parts: string[] = [];
 
+    if (s.user?.role === 'master_admin' && s.ephemeralDiskWarning) {
+      parts.push(
+        `<div class="setup-banner is-failed" data-setup-ephemeral-disk-warn>${esc(s.ephemeralDiskWarning)}</div>`
+      );
+    }
+
     if (!hasVerifiedLiveSideBetSelectors()) {
       parts.push(
         `<div class="setup-warn-box" data-setup-sidebet-warn>${esc(LIVE_SIDE_BET_UNVERIFIED_WARNING)}</div>`
@@ -421,6 +428,14 @@ export function createSetupCenterPanel(
               <span>Website Link (optional — Auto-Start Bot)</span>
               <input class="text-input" type="url" name="siteUrl" value="${esc(s.connection.siteUrl || DEFAULT_SITE_ORIGIN)}" placeholder="${DEFAULT_SITE_ORIGIN}" />
             </label>
+            ${
+              s.setupTokenRequired
+                ? `<label class="setup-field">
+              <span>Setup Token</span>
+              <input class="text-input" type="password" name="setupToken" required autocomplete="off" placeholder="Server MASTER_ADMIN_SETUP_TOKEN" />
+            </label>`
+                : ''
+            }
           </div>
           <div class="setup-checks-row">
             <label class="setup-check">
@@ -543,8 +558,13 @@ export function createSetupCenterPanel(
 
         ${
           isAdmin
-            ? `
-          <details class="setup-details">
+            ? (() => {
+                const resetTarget =
+                  confirmReset2faUserId !== null
+                    ? s.users.find((u) => u.id === confirmReset2faUserId) ?? null
+                    : null;
+                return `
+          <details class="setup-details" ${resetTarget ? 'open' : ''}>
             <summary>Users &amp; Roles (${s.users.length})</summary>
             <div class="setup-details-body">
               <form class="setup-form" data-form="create-user">
@@ -570,7 +590,7 @@ export function createSetupCenterPanel(
               </form>
               <div class="setup-table-wrap">
                 <table class="setup-table">
-                  <thead><tr><th>Username</th><th>Role</th><th>Status</th><th>Action</th></tr></thead>
+                  <thead><tr><th>Username</th><th>Role</th><th>Status</th><th>2FA</th><th>Action</th></tr></thead>
                   <tbody>
                     ${s.users
                       .map(
@@ -579,10 +599,16 @@ export function createSetupCenterPanel(
                         <td>${esc(usr.username)}</td>
                         <td>${esc(usr.role)}</td>
                         <td>${usr.disabled ? 'Disabled' : usr.lockedUntil ? 'Locked' : 'Active'}</td>
+                        <td>${usr.totpEnabled ? 'ON' : 'OFF'}</td>
                         <td>
-                          <button type="button" class="btn btn-outline btn-xs" data-toggle-user="${usr.id}" data-next-disabled="${!usr.disabled}">
-                            ${usr.disabled ? 'Enable' : 'Disable'}
-                          </button>
+                          <div class="setup-actions-row">
+                            <button type="button" class="btn btn-outline btn-xs" data-toggle-user="${usr.id}" data-next-disabled="${!usr.disabled}" ${busy ? 'disabled' : ''}>
+                              ${usr.disabled ? 'Enable' : 'Disable'}
+                            </button>
+                            <button type="button" class="btn btn-outline btn-xs" data-reset-user-2fa="${usr.id}" ${busy || usr.id === s.user?.id ? 'disabled' : ''} title="${usr.id === s.user?.id ? 'Cannot reset your own 2FA here' : 'Reset 2FA for this user'}">
+                              Reset 2FA
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     `
@@ -591,9 +617,34 @@ export function createSetupCenterPanel(
                   </tbody>
                 </table>
               </div>
+              ${
+                resetTarget
+                  ? `
+                <form class="setup-confirm-box setup-form" data-form="confirm-reset-user-2fa">
+                  <input type="hidden" name="userId" value="${esc(resetTarget.id)}" />
+                  <p>Confirm 2FA reset for <strong>${esc(resetTarget.username)}</strong> (${esc(resetTarget.role)}). All active sessions for this user will be revoked and they will scan a new QR on next login. Enter your own Master Admin password and 6-digit authenticator code:</p>
+                  <div class="setup-form-grid">
+                    <label class="setup-field">
+                      <span>Your Current Password</span>
+                      <input class="text-input" type="password" name="password" required autocomplete="current-password" />
+                    </label>
+                    <label class="setup-field">
+                      <span>Your 6-Digit 2FA Code</span>
+                      <input class="text-input" type="text" name="totpCode" inputmode="numeric" maxlength="6" pattern="\\d{6}" required autocomplete="one-time-code" placeholder="123456" />
+                    </label>
+                  </div>
+                  <div class="setup-actions-row">
+                    <button type="submit" class="btn btn-accent btn-sm" ${busy ? 'disabled' : ''}>Confirm Reset 2FA</button>
+                    <button type="button" class="btn btn-outline btn-sm" data-action="cancel-reset-user-2fa" ${busy ? 'disabled' : ''}>Cancel</button>
+                  </div>
+                </form>
+              `
+                  : ''
+              }
             </div>
           </details>
-        `
+        `;
+              })()
             : ''
         }
 
@@ -1274,7 +1325,7 @@ export function createSetupCenterPanel(
   container.addEventListener('click', (e) => {
     const target = e.target as HTMLElement;
     const btn = target.closest<HTMLElement>(
-      '[data-action], [data-test-step], [data-preset], [data-toggle-user], [data-toggle-house], [data-restore-id], [data-confirm-restore]'
+      '[data-action], [data-test-step], [data-preset], [data-toggle-user], [data-reset-user-2fa], [data-toggle-house], [data-restore-id], [data-confirm-restore]'
     );
     if (!btn) return;
 
@@ -1313,6 +1364,13 @@ export function createSetupCenterPanel(
       return;
     }
 
+    const reset2faUserId = btn.getAttribute('data-reset-user-2fa');
+    if (reset2faUserId) {
+      confirmReset2faUserId = Number(reset2faUserId);
+      render();
+      return;
+    }
+
     const toggleHouseId = btn.getAttribute('data-toggle-house');
     if (toggleHouseId) {
       const nextActive = btn.getAttribute('data-next-active') === 'true';
@@ -1348,7 +1406,11 @@ export function createSetupCenterPanel(
     } else if (action === 'logout') {
       pendingTotpSetup = null;
       totpRequiredOnLogin = false;
+      confirmReset2faUserId = null;
       void runAction(() => client.logout(), 'Signed out.');
+    } else if (action === 'cancel-reset-user-2fa') {
+      confirmReset2faUserId = null;
+      render();
     } else if (action === 'begin-2fa') {
       void runAction(async () => {
         const res = await client.begin2FA();
@@ -1448,12 +1510,18 @@ export function createSetupCenterPanel(
 
     if (formName === 'bootstrap-admin') {
       const siteUrl = val('siteUrl').trim();
+      const setupToken = val('setupToken').trim();
+      const pwInput = form.querySelector<HTMLInputElement>('input[name="password"]');
+      const tokenInput = form.querySelector<HTMLInputElement>('input[name="setupToken"]');
+      if (pwInput) pwInput.value = '';
+      if (tokenInput) tokenInput.value = '';
       const liveAutoBet =
         form.querySelector<HTMLInputElement>('input[name="liveAutoBet"]')?.checked ?? true;
       void runAction(async () => {
         const next = await client.createMasterAdmin(val('username'), val('password'), {
           siteUrl: siteUrl || undefined,
           liveAutoBet,
+          setupToken: setupToken || undefined,
         });
         if (next.quickStartError) {
           setBanner(
@@ -1534,6 +1602,19 @@ export function createSetupCenterPanel(
           ),
         'User created.'
       );
+    } else if (formName === 'confirm-reset-user-2fa') {
+      const targetUserId = Number(val('userId'));
+      const adminPassword = val('password');
+      const adminTotpCode = val('totpCode').trim();
+      const pwInput = form.querySelector<HTMLInputElement>('input[name="password"]');
+      const codeInput = form.querySelector<HTMLInputElement>('input[name="totpCode"]');
+      if (pwInput) pwInput.value = '';
+      if (codeInput) codeInput.value = '';
+      void runAction(async () => {
+        const next = await client.resetUser2FA(targetUserId, adminPassword, adminTotpCode);
+        confirmReset2faUserId = null;
+        return next;
+      }, '2FA reset for user. Their active sessions were revoked.');
     } else if (formName === 'create-house-account') {
       void runAction(
         () =>

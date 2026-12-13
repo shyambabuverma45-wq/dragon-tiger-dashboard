@@ -34,6 +34,8 @@ function setupDom(): {cleanup: () => void; document: Document} {
 function makeBootstrapState(overrides?: Partial<SetupBootstrapState>): SetupBootstrapState {
   return {
     needsMasterAdmin: false,
+    setupTokenRequired: false,
+    ephemeralDiskWarning: null,
     authenticated: true,
     user: {
       id: 1,
@@ -314,3 +316,41 @@ test('SetupCenterPanel live strip mirrors Browser Bridge in LIVE mode without le
     cleanup();
   }
 });
+
+test('SetupCenterPanel renders red ephemeral disk warning banner only for master_admin', async () => {
+  const {document, cleanup} = setupDom();
+  try {
+    const warningMsg =
+      '[DATA WARNING] Users, passwords and 2FA are stored in SQLite on a temporary disk and will be lost on restart. Add a Render Persistent Disk at /opt/render/project/src/.agent-data and set RENDER_DISK_MOUNTED=true.';
+
+    const mockClient = new SetupClient({apiBase: 'https://dash.example.com'});
+    mockClient.connectLiveSocket = () => {};
+
+    // 1. master_admin sees the red banner
+    mockClient.bootstrap = async () => makeBootstrapState({ephemeralDiskWarning: warningMsg});
+    const mountAdmin = document.getElementById('mount')!;
+    const ctrlAdmin = createSetupCenterPanel(mountAdmin, {client: mockClient});
+    ctrlAdmin.onActivated();
+    await new Promise((r) => setTimeout(r, 10));
+    const bannerEl = mountAdmin.querySelector<HTMLElement>('[data-setup-ephemeral-disk-warn]');
+    assert.ok(bannerEl, 'Red ephemeral disk warning banner must appear for master_admin');
+    assert.ok(bannerEl.classList.contains('setup-banner') && bannerEl.classList.contains('is-failed'));
+    assert.equal(bannerEl.textContent, warningMsg);
+    ctrlAdmin.dispose();
+
+    // 2. operator does NOT see the banner even if present in state
+    const baseState = makeBootstrapState({ephemeralDiskWarning: warningMsg});
+    mockClient.bootstrap = async () => ({
+      ...baseState,
+      user: {...baseState.user!, role: 'operator'},
+    });
+    const ctrlOp = createSetupCenterPanel(mountAdmin, {client: mockClient});
+    ctrlOp.onActivated();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(mountAdmin.querySelector('[data-setup-ephemeral-disk-warn]'), null);
+    ctrlOp.dispose();
+  } finally {
+    cleanup();
+  }
+});
+

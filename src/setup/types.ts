@@ -204,6 +204,8 @@ export interface StepSummary {
 
 export interface SetupBootstrapState {
   needsMasterAdmin: boolean;
+  setupTokenRequired: boolean;
+  ephemeralDiskWarning?: string | null;
   authenticated: boolean;
   user: SetupUserPublic | null;
   csrfToken: string;

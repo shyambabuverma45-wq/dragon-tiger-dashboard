@@ -25,27 +25,28 @@ Requires **Node.js 22 or newer**.
 | `npm run setup` | `node setup.mjs` | Verify Node 22+, install deps if needed, run `npm test`, launch on port `3000` |
 | `npm start` | `node --experimental-strip-types server.ts` | Start the Node 22 + Express backend (serves Vite in dev, `dist/` in production) |
 | `npm run dev` | `node --experimental-strip-types server.ts` | Start the development server on `http://localhost:3000` |
-| `npm run build` | `vite build` | Build the production frontend + PWA service worker into `dist/` |
+| `npm run build` | `vite build && node scripts/clean-dist.mjs` | Build the production frontend + PWA service worker into `dist/` (and strip private `aistudio` assets) |
 | `npm run preview` | `vite preview` | Preview the built `dist/` bundle locally |
 | `npm run clean` | `rm -rf dist` | Remove the production `dist/` directory |
 | `npm run lint` | `tsc --noEmit` | Run strict TypeScript type-checking across frontend, server, and tests |
-| `npm test` | `node --experimental-strip-types --test ...` | Run all **152 tests** across all 14 test files (0 skipped) |
+| `npm test` | `node --experimental-strip-types --test ...` | Run all **168 tests** across all 15 test files (0 skipped) |
 | `npm run test:core` | `node --experimental-strip-types --test ...` | Run core engine & strategy tests (`botInsight`, `rtpReport`, `sideBets`, `supervisor`) |
 
-### Test Suite Breakdown (`152` Total Tests)
+### Test Suite Breakdown (`168` Total Tests)
 
 | Test File | Count | Coverage |
 | --- | --- | --- |
 | `src/engine/decideBet.test.ts` | 28 | Core `decideBet`, Lowest/Exposure strategies, safety caps, tie refunds, live settlement |
 | `src/engine/sideBets.test.ts` | 16 | 35 side-bet markets, Big/Small/Odd/Even/Red/Black/Suited Tie payouts & brute-force probability checks |
-| `src/engine/autoDetect.test.ts` | 17 | Card parsing, side-bet DOM selector reading (all markets flagged `unverified`), auto-handshake & live side-bet safety |
-| `src/ui/liveSetupWizard.test.ts` | 12 | Setup wizard flow, Pre-flight gates, API URL building, browser kind detection, and pinging live bridge |
-| `src/ui/setupCenterPanel.test.ts` | 2 | SetupCenterPanel deduplication of Cloudflare 403, browser bridge buttons, and live strip state matching |
+| `src/engine/autoDetect.test.ts` | 16 | Card parsing, side-bet DOM selector reading (all markets flagged `unverified`), auto-handshake & live side-bet safety |
+| `src/ui/homeLoginPage.test.ts` | 8 | Home Login gate, Create Master Admin + Setup Token flow, 6-digit TOTP paste/auto-submit, mandatory QR 2FA setup & wipe, 401/idle auto-logout, Header badge |
+| `src/ui/liveSetupWizard.test.ts` | 10 | Setup wizard flow, Pre-flight gates, API URL building, browser kind detection, and pinging live bridge |
+| `src/ui/setupCenterPanel.test.ts` | 3 | SetupCenterPanel deduplication of Cloudflare 403, ephemeral disk warning banner, browser bridge buttons, and live strip state matching |
 | `src/ui/cardReveal.test.ts` | 6 | Card reveal logic in LIVE mode with 0 points, dealing status, previous round visibility, and highest/lowest bet side comparison |
 | `src/agent/installScript.test.ts` | 6 | Personalized `/install/hbb.user.js` `@match` & `PRESET` injection, validation, headers, and telemetries |
 | `src/agent/exposureRelay.test.ts` | 2 | ExposureRelayStore pool validation, snapshot expiry, auth on POST `/api/exposure/push`, and CORS origin lock |
-| `src/agent/agent.test.ts` | 15 | Agent security policy, path traversal, encryption/auth, tool backups, DOM analysis, session auth, provider circuit breakers, and rate limiting |
-| `src/setup/setup.test.ts` | 18 | Setup Center DB, AES-256-GCM encryption key enforcement, RBAC, TOTP 2FA, lockout, quick-start, database drivers, health badges, and connection test |
+| `src/agent/agent.test.ts` | 16 | Agent security policy, path traversal, `/assets/aistudio` 404 block, encryption/auth, tool backups, DOM analysis, session auth, and rate limiting |
+| `src/setup/setup.test.ts` | 27 | Setup Center SQLite DB, AES-256-GCM encryption key enforcement (64-hex & 44-char base64), `MASTER_ADMIN_SETUP_TOKEN`, `.disk-check` & ephemeral disk warning, RBAC, TOTP 2FA, admin & one-time `EMERGENCY_2FA_RESET_ID` recovery, lockout, quick-start, health badges, and connection test |
 | `src/agent/openClawBridge.test.ts` | 3 | OpenClaw HMAC signature computation/verification, config detection, and chat webhook prompt execution |
 | `src/engine/rtpReport.test.ts` | 7 | Theoretical RTP maths, player return for side, tracker vs engine PnL, reset, CSV export, bounded memory, and published RTP parser |
 | `src/engine/botInsight.test.ts` | 7 | HIGH/LOW side detection, countdown, blockers, gap shortfall, 6,000-round High/Low tracker, and bot-side recording |
@@ -72,7 +73,7 @@ Requires **Node.js 22 or newer**.
 - **RTP / House Edge Report (new tab):** Merged from `casino-rtp-scraper-xr`. Tracks real settled rounds (player stakes only, bot excluded) and shows actual vs theoretical RTP for Dragon / Tiger / Tie and every side-bet market, result frequency vs expected (6/13, 6/13, 1/13), a small-sample warning under 500 rounds, Excel-safe CSV export, and a **Published RTP compare** box that fetches your own site's JSON/HTML RTP page and parses it without ever inventing values (`src/engine/rtpReport.ts`, `src/engine/rtpParser.ts`, `src/ui/RtpReportPanel.ts`, sample at `public/sample-rtp.json`).
 - **Audit Log & CSV Export:** Filterable log with one-click CSV export compatible with the manual importer.
 - **Live Bridge & Embed Kit:** Origin-verified `postMessage` bridge (`source: 'HBB'`, wildcards `*` are never accepted), `HBBEmitter` integration snippet, Self-Test Feed, and manual CSV/JSON paste import.
-- **Setup Center & Database:** Guided connection wizard, AES-256-GCM credential encryption, RBAC (`master_admin`, `operator`, `auditor`), login lockout, TOTP 2FA, backup/restore, Socket.IO real-time strip, embedded **SQLite** (`.agent-data/setup-center.db`) by default or external **MySQL** (`MYSQL_URL`) with tracked migrations (`migrations/001_setup_center.sqlite.sql`, `migrations/001_setup_center.mysql.sql`).
+- **Setup Center & Database:** Guided connection wizard, AES-256-GCM credential encryption, RBAC (`master_admin`, `operator`, `auditor`), login lockout, TOTP 2FA, backup/restore, Socket.IO real-time strip, and embedded **SQLite** (`.agent-data/setup-center.db`, tracked via `migrations/001_setup_center.sqlite.sql`). On Render, a **Persistent Disk (paid Starter plan)** mounted at `/opt/render/project/src/.agent-data` is required so login accounts and 2FA survive restarts.
 - **AI Command Center:** Server-side streaming assistant supporting Gemini (`GEMINI_API_KEY`) and optional OpenAI-compatible adapters (`OPENAI_API_KEY`) with circuit breaker & exponential backoff. Never exposes API keys to browser code.
 - **3D / WebXR Desk & PWA:** Interactive Three.js / `xrblocks` 3D table + spatial UI cards and installable offline-capable PWA.
 
@@ -91,9 +92,13 @@ Copy `.env.example` to `.env` for local configuration (never commit `.env` or lo
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Optional base URL for OpenAI-compatible endpoints |
 | `OPENAI_MODEL` | `gpt-4o-mini` | Model ID for the OpenAI-compatible adapter |
 | `SETUP_ENCRYPTION_KEY` | *(empty)* | **Required in `NODE_ENV=production`**: 32-byte AES-256-GCM key as 64 hex chars or 32-byte base64. Generate via `openssl rand -hex 32`. In development only, leaving it unset uses a random per-boot in-memory key with a warning |
-| `MYSQL_URL` | *(empty)* | Optional `mysql://user:password@host:3306/dbname`. When unset, uses SQLite at `.agent-data/setup-center.db` |
+| `MASTER_ADMIN_SETUP_TOKEN` | *(empty)* | **Required in `NODE_ENV=production`**: secret setup token needed on the Create Master Admin screen (`POST /api/setup/auth/bootstrap-admin`) so strangers cannot claim admin after a disk reset. Optional in development |
+| `RENDER_DISK_MOUNTED` | *(empty)* | Set to `true` after attaching a Render Persistent Disk at `/opt/render/project/src/.agent-data` (otherwise startup & Setup Center display `[DATA WARNING]`) |
+| `MYSQL_URL` | *(empty)* | Optional MySQL URL used only for health check / `app_secrets` encryption key; **does NOT store users, passwords, or 2FA** (those always live in SQLite `.agent-data/setup-center.db`) |
 | `ALLOWED_AGENT_ORIGINS` | *(empty)* | Comma-separated allowed CORS origins for split deployments (wildcards `*` ignored) |
 | `VITE_AGENT_API_BASE` | *(empty)* | Client build-time URL when hosting the static frontend separately from `server.ts` |
+| `EMERGENCY_2FA_RESET_USER` | *(empty)* | Temporary single-admin 2FA recovery username; must be paired with `EMERGENCY_2FA_RESET_ID` |
+| `EMERGENCY_2FA_RESET_ID` | *(empty)* | One-time random reset ID (generate via `openssl rand -hex 8`); used once to prevent re-resetting on restarts, then remove both env vars |
 
 ---
 
@@ -132,6 +137,45 @@ The userscript lets your own authorized Dragon Tiger page stream live table stat
    - `"1000 rounds fast-forward chala kar risk compare karo"` — counterfactual simulation run karke drawdown aur P&L batata hai.
    - `"Exposure strategy aur threshold 500 set karo"` — safety rules aur settings adjust karta hai (live/destructive changes par approval maangta hai).
 4. **Safety Rule:** Passwords, cookies, aur API keys kabhi browser ya Cloud AI ko nahi bheje jaate; sab credentials AES-256-GCM se server-side encrypted rehte hain.
+
+---
+
+## Home Login + 2FA (Hinglish step by step)
+
+Dashboard open hone se pehle ek full-screen **Home Login + 2FA gate** aata hai (mobile 360px+ aur desktop dono par kaam karta hai). Ye existing Setup Center auth backend (`hbb_setup_sid` session cookie + `x-csrf-token`) ko reuse karta hai.
+
+1. **First-time Master Admin banana (`Create Master Admin`):**
+   - Pehli baar jab koi admin account nahi hota (`needsMasterAdmin = true`), **Create Master Admin** screen dikhegi.
+   - Username aur strong password daalein (**min 10 chars, 1 uppercase, 1 lowercase, 1 number, 1 symbol**). Production (`NODE_ENV=production`) me server par set kiya gaya `MASTER_ADMIN_SETUP_TOKEN` bhi **Setup Token** box me daalna zaroori hoga.
+   - Submit karne ke baad seedha mandatory **2-Factor Authentication (2FA)** setup screen khul jayegi (2FA complete kiye bina dashboard nahi khulega).
+
+2. **Google Authenticator / Authy me QR Scan aur 2FA ON karna:**
+   - Apne phone me **Google Authenticator**, **Authy**, ya **Microsoft Authenticator** app kholein.
+   - `+` dabayein aur screen par dikh raha **QR code scan** karein (agar camera available na ho to 4-4 letters me dikha manual secret **Copy** karke app me paste karein).
+   - App me aaya **6-digit code** yahan ke 6 boxes me daalein (6th digit ya paste par auto-submit hota hai).
+   - Verify hote hi `"2FA ON ho gaya"` dikhega, QR aur secret turant memory/DOM se delete ho jayenge, aur dashboard khul jayega.
+
+3. **Rozana Login (`Sign in`) aur Auto-Logout Safety:**
+   - Username + password daalne ke baad 6-digit TOTP code step aayega (30-second countdown ring ke saath). Wrong/missing code ya lockout timer server se clear error me dikhta hai.
+   - Login hone ke baad top header me aapka username, role, green **`2FA ON`** badge, aur **`Logout`** button dikhega.
+   - **Auto-logout:** Agar server session expire ho (`401`), ya **30 minutes** tak koi mouse/touch/keyboard/scroll activity na ho (minute 29 par 60-second `"Stay signed in"` warning aati hai), to dashboard lock hokar wapas login page dikha dega.
+
+4. **Phone kho jaane par Recovery:**
+   - **Option A (Doosra `master_admin` maujood ho):**
+     1. Doosre `master_admin` se dashboard login karwayein aur **Setup Center** tab kholein.
+     2. **Step 1 → Users & Roles** section open karein aur jis user ka phone kho gaya hai uske saamne **Reset 2FA** par click karein.
+     3. Confirmation box me admin apna **current password** aur apna **current 6-digit authenticator code** daal kar **Confirm Reset 2FA** dabayein (self-reset allowed nahi hai).
+     4. Target user ki purani 2FA clear ho jayegi aur saare active sessions logout ho jayenge — next login par unhe automatic naya QR scan karne ki screen milegi.
+   - **Option B (Sirf ek hi admin ho aur phone kho jaye — Render One-Time Emergency Reset):**
+     1. Terminal me ek random one-time ID banayein: `openssl rand -hex 8`
+     2. **Render Dashboard** me apni service kholein → **Environment** tab par jayein.
+     3. **Dono** environment variables add karein:
+        - `EMERGENCY_2FA_RESET_USER` = apna exact `username`
+        - `EMERGENCY_2FA_RESET_ID` = upar generate kiya hua random ID (e.g. `a1b2c3d4e5f60708`)
+        → **Save Changes** par click karein (service restart hogi).
+     4. Restart ke baad dashboard par apne username + password se login karein — aapko automatic mandatory **2FA setup (naya QR)** screen dikhegi, use naye phone me scan karke 6-digit code confirm karein.
+     5. **Safety:** Ye reset ek ID par sirf **ek hi baar** chalta hai (used ID database me lock ho jaata hai). QR scan aur verify karne ke baad Render → Environment me jakar **dono** (`EMERGENCY_2FA_RESET_USER` aur `EMERGENCY_2FA_RESET_ID`) ko **DELETE** karke Save kar dein.
+   - **Note:** Password, TOTP secret, ya 6-digit codes kabhi `localStorage`, `sessionStorage`, ya browser console me save nahi kiye jaate.
 
 ---
 
@@ -188,24 +232,24 @@ node --experimental-strip-types server.ts
 2. Build the static frontend with `VITE_AGENT_API_BASE=https://your-backend.example npm run build`.
 3. Serve both over **HTTPS** so `postMessage` origin verification and authenticated sessions work properly.
 
-### 5. Deploy on Render (Hindi/Hinglish step by step)
+### 5. Render par 1-click deploy (Hinglish, step by step)
 
-Ye app Render par `render.yaml` blueprint ke zariye aasani se deploy ki ja sakti hai:
+`render.yaml` ab poori tarah automatic Blueprint setup karta hai (Starter plan, Singapore region, 1 GB Persistent Disk `/opt/render/project/src/.agent-data`, `NODE_VERSION=22`, `RENDER_DISK_MOUNTED=true`, aur auto-generated `SETUP_ENCRYPTION_KEY` + `MASTER_ADMIN_SETUP_TOKEN`). Aapko Render par haath se koi secret ya disk setting type nahi karni padegi:
 
-1. **GitHub Repository Connect Karein:**
-   - Apne Render Dashboard par jaakar **New +** -> **Blueprint** select karein aur apna GitHub repo connect karein. Render automatic `render.yaml` detect kar lega.
-2. **Environment Variables Set Karein:**
-   - Render dashboard me in environment variables ko set karein:
-     - `NODE_ENV` = `production`
-     - `SETUP_ENCRYPTION_KEY` = Terminal me `openssl rand -hex 32` run karke 64-character hex key generate karke paste karein.
-     - `GEMINI_API_KEY` = Apni Gemini API key (optional, simulation bina key ke bhi chalta hai).
-     - `MYSQL_URL` = (Optional) Agar external MySQL use karna ho.
-3. **Database / Data Persistence Options:**
-   - Kyunki Render free plan par disk temporary (ephemeral) hoti hai, deploy ya restart par default SQLite (`.agent-data/setup-center.db`) delete ho sakti hai. Iske liye do options hain:
-     - **Option (a) Render Persistent Disk:** Render dashboard me service settings me jaakar ek Persistent Disk add karein aur use mount path `/opt/render/project/src/.agent-data` par set karein.
-     - **Option (b) External MySQL:** Aiven MySQL, PlanetScale, Railway MySQL, ya kisi bhi cloud MySQL provider ka connection URL `MYSQL_URL` env var me de dein.
-4. **Health Check Verify Karein:**
-   - Deploy hone ke baad apne app URL par `https://your-app.onrender.com/healthz` open karke check karein ki status `ok` return ho raha hai.
+1. **GitHub par code push karein:**
+   - AI Studio se apna latest code GitHub repo (`dragon-tiger-dashboard`) par push karein.
+2. **Render Blueprint open karein:**
+   - `render.com` par login karein → **New +** → **Blueprint** select karein → apna `dragon-tiger-dashboard` repo choose karein.
+3. **Optional Gemini Key daal kar Apply karein:**
+   - Blueprint form me **sirf optional** `GEMINI_API_KEY` bharein (agar AI Command use karna ho; bina key ke bhi Simulation aur baaki sab chalta hai) → **Apply** par click karein (Starter plan + 1 GB Persistent Disk charge active hoga).
+4. **Auto-generated Setup Token copy karein:**
+   - Deploy complete hone ke baad Render Service → **Environment** tab open karein aur auto-generated `MASTER_ADMIN_SETUP_TOKEN` ki value copy karein.
+5. **Master Admin banayein aur 2FA ON karein:**
+   - Apna Render app URL kholein → **Create Master Admin** screen par username, strong password, aur copy kiya hua `MASTER_ADMIN_SETUP_TOKEN` daalein → Authenticator app me **QR scan** karke **6-digit code** verify karein.
+6. **Health Check verify karein:**
+   - Browser me `https://<your-app>.onrender.com/healthz` kholein aur verify karein ki `{"status":"ok", ...}` return ho raha hai.
+
+> **Zaroori Note:** Agar aapke Render account me is app ki koi **purani service** pehle se bani hui hai, to use **delete** karke upar diye Blueprint steps se **dobara** banayein, taaki `render.yaml` ka Persistent Disk, Starter plan, aur auto-generated keys sahi tarah apply ho sakein.
 
 ---
 
@@ -217,8 +261,8 @@ Ye app Render par `render.yaml` blueprint ke zariye aasani se deploy ki ja sakti
   Verify `GEMINI_API_KEY` (or `OPENAI_API_KEY`) is set in server environment variables, not browser code. Simulation, Learn, 3D/XR, and Setup Center continue working without AI keys.
 - **Cross-origin request denied (`403`):**  
   Check that `ALLOWED_AGENT_ORIGINS` includes the exact `https://host` origin (never `*` and never `"null"` from sandboxed iframes).
-- **MySQL vs SQLite:**  
-  If `MYSQL_URL` is unset, Setup Center uses SQLite in `.agent-data/setup-center.db`. When `MYSQL_URL` is provided, Setup Center connects to MySQL and tracks migrations via `schema_migrations`.
+- **SQLite Persistence & `MYSQL_URL`:**  
+  Setup Center users, passwords, sessions, and 2FA are always stored in SQLite at `.agent-data/setup-center.db`. On Render, attach a Persistent Disk (paid Starter plan) at `/opt/render/project/src/.agent-data` and set `RENDER_DISK_MOUNTED=true` so login/2FA survive restarts. (`MYSQL_URL` only checks database health / `app_secrets` key; it does not store user accounts or 2FA.)
 - **Stale PWA assets after updating:**  
   Clear site data / unregister the service worker in browser DevTools or rebuild with `npm run clean && npm run build`.
 - **AI Studio attachments (public/assets/aistudio/):** AI Studio stores chat uploads here. They are never published: removed from dist/ after build (scripts/clean-dist.mjs), excluded from the PWA cache, ignored by git/Docker, and blocked with 404 by the server.

@@ -598,6 +598,8 @@ test('POST /api/agent/session requires a Setup Center Master Admin login (401 / 
         assert.equal(body.token, undefined);
       }
     }
+    if (prevEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevEnv;
     // Forged / unknown session cookie -> 401
     assert.equal((await session({Cookie: 'hbb_setup_sid=forged-session-id'})).status, 401);
 

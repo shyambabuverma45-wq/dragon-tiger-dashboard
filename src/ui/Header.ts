@@ -1,11 +1,15 @@
+import type {SetupUserPublic} from '../setup/types.ts';
 import type {AppMode, SimulationSnapshot} from '../types.ts';
 import type {AgentConnectionState} from './AICommandCenter.ts';
+
+export type HeaderAuthUser = Pick<SetupUserPublic, 'username' | 'role' | 'totpEnabled'>;
 
 export interface HeaderElements {
   root: HTMLElement;
   update: (snap: SimulationSnapshot, effectiveDryRun: boolean) => void;
   setAIStatus: (state: AgentConnectionState, label: string) => void;
   setFullViewState: (isFullView: boolean) => void;
+  setUser: (user: HeaderAuthUser | null) => void;
 }
 
 export interface HeaderCallbacks {
@@ -13,6 +17,8 @@ export interface HeaderCallbacks {
   onOpenAIAssistant?: () => void;
   onEnterSimulator?: () => void;
   onToggleFullView?: () => void;
+  onLogout?: () => void | Promise<void>;
+  user?: HeaderAuthUser | null;
 }
 
 export function createHeader(
@@ -57,6 +63,12 @@ export function createHeader(
           <span>AI ASSISTANT</span>
         </button>
         <span data-h="pwaInstallMount"></span>
+        <div class="header-user-chip hidden" data-h="userChip">
+          <span class="header-user-name" data-h="userName"></span>
+          <span class="badge header-user-role" data-h="userRole"></span>
+          <span class="badge badge-2fa-on hidden" data-h="user2faBadge">2FA ON</span>
+          <button type="button" class="btn btn-outline btn-xs header-logout-btn" data-h="logoutBtn">Logout</button>
+        </div>
       </div>
     </div>
     <progress class="timer-progress" max="100" value="100" aria-label="Round timer remaining" data-h="timerProgress"></progress>
@@ -79,15 +91,47 @@ export function createHeader(
   const aiAssistantBtn = q<HTMLButtonElement>('aiAssistantBtn');
   const aiStatusDot = q('aiStatusDot');
   const timerProgress = q<HTMLProgressElement>('timerProgress');
+  const userChip = q('userChip');
+  const userName = q('userName');
+  const userRole = q('userRole');
+  const user2faBadge = q('user2faBadge');
+  const logoutBtn = q<HTMLButtonElement>('logoutBtn');
+
+  const applyUser = (user: HeaderAuthUser | null) => {
+    if (!userChip) return;
+    if (!user) {
+      userChip.classList.add('hidden');
+      userName.textContent = '';
+      userRole.textContent = '';
+      user2faBadge.classList.add('hidden');
+      return;
+    }
+    userChip.classList.remove('hidden');
+    userName.textContent = user.username;
+    userRole.textContent = user.role;
+    user2faBadge.classList.toggle('hidden', !user.totpEnabled);
+  };
+
+  applyUser(callbacks.user ?? null);
 
   simBtn.addEventListener('click', () => callbacks.onModeChange('SIMULATION'));
   liveBtn.addEventListener('click', () => callbacks.onModeChange('LIVE'));
   enter3dBtn?.addEventListener('click', () => callbacks.onEnterSimulator?.());
   fullViewBtn?.addEventListener('click', () => callbacks.onToggleFullView?.());
   aiAssistantBtn.addEventListener('click', () => callbacks.onOpenAIAssistant?.());
+  logoutBtn?.addEventListener('click', () => {
+    if (!callbacks.onLogout) return;
+    logoutBtn.disabled = true;
+    logoutBtn.textContent = 'Logging out…';
+    void Promise.resolve(callbacks.onLogout()).finally(() => {
+      logoutBtn.disabled = false;
+      logoutBtn.textContent = 'Logout';
+    });
+  });
 
   return {
     root: container,
+    setUser: applyUser,
     setFullViewState(isFullView: boolean) {
       if (fullViewIcon && fullViewLabel) {
         fullViewIcon.textContent = isFullView ? '🗗' : '⛶';

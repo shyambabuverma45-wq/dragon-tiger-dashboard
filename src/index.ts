@@ -1,7 +1,16 @@
 import * as xb from 'xrblocks';
 
 import {DragonTigerEngine} from './engine/DragonTigerEngine.ts';
+import type {SetupBootstrapState} from './setup/types.ts';
 import {DashboardView} from './ui/DashboardView.ts';
+import {
+  createIdleMonitor,
+  mountAuthGate,
+  SESSION_EXPIRED_MSG,
+  type AuthGateController,
+  type IdleMonitorController,
+} from './ui/HomeLoginPage.ts';
+import {SetupClient} from './ui/setupClient.ts';
 import {DragonTigerXRScene} from './xr/DragonTigerXRScene.ts';
 
 async function detectSupportedModes(): Promise<{
@@ -29,26 +38,31 @@ async function detectSupportedModes(): Promise<{
   return {arSupported, vrSupported};
 }
 
-async function bootstrap(): Promise<void> {
-  const engine = new DragonTigerEngine();
-  engine.start();
-
+function startApp(): void {
   const dashboardRoot = document.getElementById('dashboard-root');
   if (!dashboardRoot) {
     throw new Error('Missing #dashboard-root container.');
   }
 
+  const setupClient = new SetupClient();
+  let sharedEngine: DragonTigerEngine | null = null;
+  let activeDashboard: DashboardView | null = null;
+  let activeIdleMonitor: IdleMonitorController | null = null;
+  let activeGate: AuthGateController | null = null;
+  let gateVisible = true;
+  let xrBootstrapped = false;
   let startingXR = false;
   let arSupported = false;
   let vrSupported = false;
+  let xrOptions: xb.Options | null = null;
 
   const launchSimulator = async (): Promise<void> => {
-    dashboard.setVisible(false);
+    activeDashboard?.setVisible(false);
     try {
       await xb.core.startSimulator();
     } catch (err) {
       console.warn('Could not start XR simulator:', err);
-      dashboard.setVisible(true, false);
+      activeDashboard?.setVisible(true, false);
     }
   };
 
@@ -83,7 +97,7 @@ async function bootstrap(): Promise<void> {
   };
 
   const startSafeXRSession = async (): Promise<void> => {
-    if (startingXR) return;
+    if (startingXR || !xrOptions) return;
     const sessionMgr = xb.core.webXRSessionManager;
     if (!sessionMgr || sessionMgr.currentSession || !navigator.xr) {
       await launchSimulator();
@@ -91,13 +105,13 @@ async function bootstrap(): Promise<void> {
     }
 
     startingXR = true;
-    dashboard.setXRBusy(true);
+    activeDashboard?.setXRBusy(true);
     try {
       const baseOptions = sessionMgr.getSessionOptions() ?? {
-        optionalFeatures: [options.referenceSpaceType],
+        optionalFeatures: [xrOptions.referenceSpaceType],
       };
       const modesToTry: XRSessionMode[] =
-        options.xrSessionMode === 'immersive-ar'
+        xrOptions.xrSessionMode === 'immersive-ar'
           ? vrSupported
             ? ['immersive-ar', 'immersive-vr']
             : ['immersive-ar']
@@ -133,91 +147,173 @@ async function bootstrap(): Promise<void> {
         'WebXR session configuration unsupported on this browser; falling back to 3D XR Simulator.',
         lastError
       );
-      dashboard.setXRSupported(false);
+      activeDashboard?.setXRSupported(false);
       await launchSimulator();
     } catch (err) {
       console.warn('Could not initialize XR session:', err);
-      dashboard.setXRSupported(false);
+      activeDashboard?.setXRSupported(false);
       await launchSimulator();
     } finally {
       startingXR = false;
-      dashboard.setXRBusy(false);
+      activeDashboard?.setXRBusy(false);
     }
   };
 
-  // Mount DashboardView immediately so DOM renders in 0ms without waiting for WebXR or network
-  const dashboard = new DashboardView(dashboardRoot, engine, {
-    onEnterSimulator: () => {
-      void launchSimulator();
-    },
-    onEnterXR: () => {
-      void startSafeXRSession();
-    },
-  });
+  const initXROnce = async (engine: DragonTigerEngine): Promise<void> => {
+    if (xrBootstrapped) {
+      const sessionMgr = xb.core.webXRSessionManager;
+      if (sessionMgr) {
+        activeDashboard?.setXRSupported(
+          Boolean(sessionMgr.isXRSupported()) || arSupported || vrSupported
+        );
+      }
+      return;
+    }
+    xrBootstrapped = true;
 
-  // Asynchronously check XR capabilities
-  try {
-    const modes = await detectSupportedModes();
-    arSupported = modes.arSupported;
-    vrSupported = modes.vrSupported;
-  } catch (err) {
-    console.warn('XR detection non-fatal error:', err);
-  }
+    try {
+      const modes = await detectSupportedModes();
+      arSupported = modes.arSupported;
+      vrSupported = modes.vrSupported;
+    } catch (err) {
+      console.warn('XR detection non-fatal error:', err);
+    }
 
-  const options = new xb.Options();
-  options.setAppTitle('Dragon Tiger House Exposure Bot');
-  options.setAppDescription(
-    'Real-time Dragon Tiger exposure balancing bot & risk simulation.'
-  );
-  options.reticles.enabled = true;
-  options.xrButton.enabled = false;
-  options.xrButton.showEnterSimulatorButton = true;
-  if (!arSupported && vrSupported) {
-    options.enableVR();
-  }
+    const options = new xb.Options();
+    options.setAppTitle('Dragon Tiger House Exposure Bot');
+    options.setAppDescription(
+      'Real-time Dragon Tiger exposure balancing bot & risk simulation.'
+    );
+    options.reticles.enabled = true;
+    options.xrButton.enabled = false;
+    options.xrButton.showEnterSimulatorButton = true;
+    if (!arSupported && vrSupported) {
+      options.enableVR();
+    }
+    xrOptions = options;
 
-  const xrScene = new DragonTigerXRScene(engine, {
-    onXRStart: () => {
-      dashboard.setVisible(false, false);
-    },
-    onXREnd: () => {
-      dashboard.setVisible(true, true);
-    },
-  });
-  xb.add(xrScene);
+    const xrScene = new DragonTigerXRScene(engine, {
+      onXRStart: () => {
+        activeDashboard?.setVisible(false, false);
+      },
+      onXREnd: () => {
+        activeDashboard?.setVisible(true, true);
+      },
+    });
+    xb.add(xrScene);
 
-  // Initialize XRBlocks with non-fatal fallback
-  try {
-    await xb.init(options);
-    const sessionMgr = xb.core.webXRSessionManager;
-    if (sessionMgr) {
-      sessionMgr.addEventListener(xb.WebXRSessionEventType.SESSION_ERROR, () => {
-        dashboard.setXRSupported(false);
+    try {
+      await xb.init(options);
+      const sessionMgr = xb.core.webXRSessionManager;
+      if (sessionMgr) {
+        sessionMgr.addEventListener(xb.WebXRSessionEventType.SESSION_ERROR, () => {
+          activeDashboard?.setXRSupported(false);
+          void launchSimulator();
+        });
+        activeDashboard?.setXRSupported(
+          Boolean(sessionMgr.isXRSupported()) || arSupported || vrSupported
+        );
+      }
+    } catch (err) {
+      console.warn('XRBlocks initialization non-fatal fallback:', err);
+      activeDashboard?.setXRSupported(false);
+    }
+  };
+
+  const teardownDashboard = (): void => {
+    activeIdleMonitor?.dispose();
+    activeIdleMonitor = null;
+    activeDashboard?.dispose();
+    activeDashboard = null;
+    sharedEngine?.stop();
+    setupClient.disconnectSocket();
+    dashboardRoot.replaceChildren();
+  };
+
+  const returnToLogin = (message: string): void => {
+    if (gateVisible) return;
+    gateVisible = true;
+    teardownDashboard();
+    void openGate(message);
+  };
+
+  const launchDashboard = (authState: SetupBootstrapState): void => {
+    gateVisible = false;
+    activeGate?.dispose();
+    activeGate = null;
+    dashboardRoot.replaceChildren();
+
+    if (!sharedEngine) {
+      sharedEngine = new DragonTigerEngine();
+    }
+    sharedEngine.start();
+
+    activeDashboard = new DashboardView(dashboardRoot, sharedEngine, {
+      setupClient,
+      authUser: authState.user,
+      onEnterSimulator: () => {
         void launchSimulator();
-      });
-      dashboard.setXRSupported(
-        Boolean(sessionMgr.isXRSupported()) || arSupported || vrSupported
-      );
-    }
-  } catch (err) {
-    console.warn('XRBlocks initialization non-fatal fallback:', err);
-    dashboard.setXRSupported(false);
-  }
-}
+      },
+      onEnterXR: () => {
+        void startSafeXRSession();
+      },
+      onLogout: async () => {
+        await setupClient.logout().catch(() => {});
+        setupClient.disconnectSocket();
+        window.location.reload();
+      },
+    });
 
-function startApp(): void {
-  void bootstrap().catch((err) => {
+    activeIdleMonitor = createIdleMonitor({
+      onTimeout: () => {
+        void setupClient.logout().catch(() => {});
+        returnToLogin(SESSION_EXPIRED_MSG);
+      },
+    });
+
+    void initXROnce(sharedEngine);
+  };
+
+  setupClient.setOnUnauthorized(() => {
+    returnToLogin(SESSION_EXPIRED_MSG);
+  });
+
+  const openGate = async (bannerMessage?: string): Promise<void> => {
+    gateVisible = true;
+    activeGate?.dispose();
+    activeGate = await mountAuthGate(dashboardRoot, {
+      client: setupClient,
+      bannerMessage,
+      onAuthenticated: (state) => {
+        if (!state.authenticated || !state.user?.totpEnabled) return;
+        launchDashboard(state);
+      },
+    });
+  };
+
+  void openGate().catch((err) => {
     console.error('Fatal bootstrap error:', err);
-    const root = document.getElementById('dashboard-root');
-    if (root) {
-      root.innerHTML = `
-        <div style="min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; color: #f8fafc; font-family: sans-serif;">
-          <h2 style="color: #ef4444; font-size: 1.25rem;">Initialization Warning</h2>
-          <p style="color: #94a3b8; max-width: 480px; font-size: 0.9rem;">${err instanceof Error ? err.message : String(err)}</p>
-          <button onclick="location.reload()" style="padding: 8px 16px; border-radius: 6px; border: 1px solid #38bdf8; background: #0369a1; color: white; cursor: pointer;">Reload Application</button>
-        </div>
-      `;
-    }
+    dashboardRoot.replaceChildren();
+    const wrap = document.createElement('div');
+    wrap.className = 'home-login-backdrop';
+    const card = document.createElement('section');
+    card.className = 'home-login-card';
+    const h2 = document.createElement('h2');
+    h2.className = 'hl-title';
+    h2.textContent = 'Initialization Warning';
+    const p = document.createElement('p');
+    p.className = 'hl-subtitle';
+    p.textContent = err instanceof Error ? err.message : String(err);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-accent hl-submit-btn';
+    btn.textContent = 'Retry';
+    btn.addEventListener('click', () => window.location.reload());
+    card.appendChild(h2);
+    card.appendChild(p);
+    card.appendChild(btn);
+    wrap.appendChild(card);
+    dashboardRoot.appendChild(wrap);
   });
 }
 

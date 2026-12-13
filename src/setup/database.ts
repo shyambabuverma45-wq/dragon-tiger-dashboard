@@ -634,6 +634,116 @@ export class SetupDatabase {
     return {ok: true};
   }
 
+  adminResetUserTotp(
+    actorId: number,
+    actorUsername: string,
+    targetUserId: number,
+    actorPassword: string,
+    actorTotpCode: string
+  ): {ok: true; user: SetupUserPublic} | {ok: false; error: string} {
+    if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+      return {ok: false, error: 'Invalid target user ID.'};
+    }
+    if (targetUserId === actorId) {
+      return {ok: false, error: 'You cannot reset your own 2FA with this admin recovery route.'};
+    }
+
+    const actorRow = this.db
+      .prepare('SELECT id, username, role, disabled, password_hash, totp_enabled, totp_secret_enc FROM setup_users WHERE id = ?')
+      .get(actorId) as Record<string, unknown> | undefined;
+    if (!actorRow || Boolean(actorRow.disabled) || String(actorRow.role) !== 'master_admin') {
+      return {ok: false, error: 'Only an active Master Admin can reset user 2FA.'};
+    }
+
+    if (!verifyPassword(String(actorPassword ?? ''), String(actorRow.password_hash ?? ''))) {
+      return {ok: false, error: 'Current password verification failed.'};
+    }
+
+    const cleanCode = String(actorTotpCode ?? '').trim();
+    const actorSecret = decryptSecret(String(actorRow.totp_secret_enc ?? ''));
+    if (!Boolean(actorRow.totp_enabled) || !actorSecret) {
+      return {ok: false, error: 'Master Admin must have 2FA enabled to authorize a reset.'};
+    }
+    if (!/^\d{6}$/.test(cleanCode) || !verifyTotpCode(actorSecret, cleanCode)) {
+      return {ok: false, error: 'Invalid 6-digit 2FA verification code.'};
+    }
+
+    const targetRow = this.db
+      .prepare('SELECT * FROM setup_users WHERE id = ?')
+      .get(targetUserId) as Record<string, unknown> | undefined;
+    if (!targetRow) {
+      return {ok: false, error: 'Target user not found.'};
+    }
+
+    const now = nowIso();
+    this.db
+      .prepare(
+        `UPDATE setup_users SET totp_enabled = 0, totp_secret_enc = '', updated_at = ? WHERE id = ?`
+      )
+      .run(now, targetUserId);
+    this.db
+      .prepare('UPDATE setup_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL')
+      .run(now, targetUserId);
+
+    const updated = this.db
+      .prepare('SELECT * FROM setup_users WHERE id = ?')
+      .get(targetUserId) as Record<string, unknown>;
+    const targetUsername = String(targetRow.username);
+    this.logAudit(
+      actorUsername,
+      'totp_admin_reset',
+      'admin',
+      `Reset 2FA and revoked all sessions for user ${targetUsername}`
+    );
+    return {ok: true, user: this.mapUserRow(updated)};
+  }
+
+  emergencyResetTotpByUsername(
+    rawUsername: string,
+    rawResetId: string
+  ):
+    | {status: 'reset'; username: string}
+    | {status: 'already_used'}
+    | {status: 'user_not_found' | 'skipped'} {
+    const cleanUser = String(rawUsername ?? '').trim();
+    const cleanId = String(rawResetId ?? '').trim();
+    if (!cleanUser || !cleanId) return {status: 'skipped'};
+
+    const secretKey = `emergency_2fa_reset_used:${cleanId}`;
+    const alreadyUsed = this.db
+      .prepare('SELECT name FROM app_secrets WHERE name = ?')
+      .get(secretKey) as {name: string} | undefined;
+    if (alreadyUsed) {
+      return {status: 'already_used'};
+    }
+
+    const row = this.db
+      .prepare('SELECT id, username FROM setup_users WHERE username = ?')
+      .get(cleanUser) as {id: number; username: string} | undefined;
+    if (!row) return {status: 'user_not_found'};
+
+    const now = nowIso();
+    this.db
+      .prepare(
+        `UPDATE setup_users SET totp_enabled = 0, totp_secret_enc = '', updated_at = ? WHERE id = ?`
+      )
+      .run(now, row.id);
+    this.db
+      .prepare('UPDATE setup_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL')
+      .run(now, row.id);
+    this.db
+      .prepare('INSERT OR IGNORE INTO app_secrets (name, value, created_at) VALUES (?, ?, ?)')
+      .run(secretKey, row.username, now);
+
+    this.logAudit(
+      'system',
+      'totp_emergency_reset',
+      'auth',
+      `Emergency 2FA reset and session revocation for user ${row.username} via EMERGENCY_2FA_RESET_USER`
+    );
+    return {status: 'reset', username: row.username};
+  }
+
   listUsers(): SetupUserPublic[] {
     const rows = this.db
       .prepare('SELECT * FROM setup_users ORDER BY id ASC')
