@@ -17,6 +17,15 @@ import {
   verifyTotpCode,
 } from './crypto.ts';
 import {applySqliteMigrationsSync, SqliteSqlDriver} from './sqlDriver.ts';
+import {
+  DEFAULT_GLOBAL_FIELD_MAPPING,
+  DEFAULT_GLOBAL_SOURCE_ORIGIN,
+  DEFAULT_GLOBAL_STALE_MS,
+  type GlobalArchivedRound,
+  type GlobalFieldMapping,
+  type GlobalFeedTransport,
+  type MainBetSide,
+} from '../engine/globalTotalReader.ts';
 import type {
   ApiDiscoveryState,
   BackupMeta,
@@ -1576,5 +1585,205 @@ export class SetupDatabase {
 
     this.logAudit(actor, 'db_backup_restored', 'backup', `Restored DB backup ${backupId}`);
     return {ok: true, restoredAt: now};
+  }
+
+  // ---------------------------------------------------------------------------
+  // GOD MODE: Global Live Round History & Authorized Feed Configuration
+  // ---------------------------------------------------------------------------
+
+  archiveGlobalRound(round: GlobalArchivedRound): boolean {
+    try {
+      const res = this.db
+        .prepare(
+          `INSERT OR IGNORE INTO global_round_history (
+            source_origin, round_id, transport, dragon_total, tiger_total, tie_total,
+            dragon_bets, tiger_bets, tie_bets, active_players,
+            highest_side, lowest_side, difference, highest_pct, lowest_pct,
+            tie_exposure, round_started_at, last_event_at, archived_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          round.sourceOrigin,
+          round.roundId,
+          round.transport,
+          round.dragonTotal,
+          round.tigerTotal,
+          round.tieTotal,
+          round.dragonBets,
+          round.tigerBets,
+          round.tieBets,
+          round.activePlayers,
+          round.highestSide,
+          round.lowestSide,
+          round.difference,
+          round.highestPct,
+          round.lowestPct,
+          round.tieExposure,
+          round.roundStartedAt,
+          round.lastEventAt,
+          round.archivedAt
+        );
+      return Number(res.changes ?? 0) > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  listGlobalRoundHistory(limit = 50): GlobalArchivedRound[] {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit || 50)));
+    const rows = this.db
+      .prepare('SELECT * FROM global_round_history ORDER BY id DESC LIMIT ?')
+      .all(safeLimit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      sourceOrigin: String(r.source_origin || DEFAULT_GLOBAL_SOURCE_ORIGIN),
+      roundId: String(r.round_id || ''),
+      transport: String(r.transport || 'none') as GlobalFeedTransport,
+      dragonTotal: Number(r.dragon_total ?? 0),
+      tigerTotal: Number(r.tiger_total ?? 0),
+      tieTotal: Number(r.tie_total ?? 0),
+      dragonBets: r.dragon_bets === null || r.dragon_bets === undefined ? null : Number(r.dragon_bets),
+      tigerBets: r.tiger_bets === null || r.tiger_bets === undefined ? null : Number(r.tiger_bets),
+      tieBets: r.tie_bets === null || r.tie_bets === undefined ? null : Number(r.tie_bets),
+      activePlayers:
+        r.active_players === null || r.active_players === undefined ? null : Number(r.active_players),
+      highestSide:
+        r.highest_side === 'Dragon' || r.highest_side === 'Tiger'
+          ? (r.highest_side as MainBetSide)
+          : null,
+      lowestSide:
+        r.lowest_side === 'Dragon' || r.lowest_side === 'Tiger'
+          ? (r.lowest_side as MainBetSide)
+          : null,
+      difference: Number(r.difference ?? 0),
+      highestPct: r.highest_pct === null || r.highest_pct === undefined ? null : Number(r.highest_pct),
+      lowestPct: r.lowest_pct === null || r.lowest_pct === undefined ? null : Number(r.lowest_pct),
+      tieExposure:
+        r.tie_exposure === null || r.tie_exposure === undefined ? null : Number(r.tie_exposure),
+      roundStartedAt: r.round_started_at ? String(r.round_started_at) : null,
+      lastEventAt: String(r.last_event_at || ''),
+      archivedAt: String(r.archived_at || ''),
+    }));
+  }
+
+  getGlobalFeedConfig(): {
+    sourceOrigin: string;
+    wsUrl: string;
+    apiUrl: string;
+    hasApiKey: boolean;
+    staleAfterMs: number;
+    pollIntervalMs: number;
+    fieldMapping: GlobalFieldMapping;
+    updatedBy: string;
+    updatedAt: string;
+  } {
+    const row = this.db
+      .prepare('SELECT * FROM global_feed_config WHERE id = 1')
+      .get() as Record<string, unknown> | undefined;
+    if (!row) {
+      return {
+        sourceOrigin: DEFAULT_GLOBAL_SOURCE_ORIGIN,
+        wsUrl: '',
+        apiUrl: '',
+        hasApiKey: false,
+        staleAfterMs: DEFAULT_GLOBAL_STALE_MS,
+        pollIntervalMs: 1500,
+        fieldMapping: {...DEFAULT_GLOBAL_FIELD_MAPPING},
+        updatedBy: 'system',
+        updatedAt: nowIso(),
+      };
+    }
+    let parsedMapping: Partial<GlobalFieldMapping> = {};
+    try {
+      parsedMapping = JSON.parse(String(row.field_mapping_json || '{}')) as Partial<GlobalFieldMapping>;
+    } catch {
+      parsedMapping = {};
+    }
+    return {
+      sourceOrigin: String(row.source_origin || DEFAULT_GLOBAL_SOURCE_ORIGIN),
+      wsUrl: String(row.ws_url || ''),
+      apiUrl: String(row.api_url || ''),
+      hasApiKey: Boolean(String(row.api_key_enc || '').trim()),
+      staleAfterMs: Math.max(1000, Number(row.stale_after_ms || DEFAULT_GLOBAL_STALE_MS)),
+      pollIntervalMs: Math.max(500, Number(row.poll_interval_ms || 1500)),
+      fieldMapping: {...DEFAULT_GLOBAL_FIELD_MAPPING, ...parsedMapping},
+      updatedBy: String(row.updated_by || 'system'),
+      updatedAt: String(row.updated_at || nowIso()),
+    };
+  }
+
+  getGlobalFeedApiKeySecret(): string {
+    const row = this.db
+      .prepare('SELECT api_key_enc FROM global_feed_config WHERE id = 1')
+      .get() as {api_key_enc?: string} | undefined;
+    const enc = String(row?.api_key_enc || '').trim();
+    if (!enc) return '';
+    try {
+      return decryptSecret(enc);
+    } catch {
+      return '';
+    }
+  }
+
+  saveGlobalFeedConfig(
+    input: {
+      sourceOrigin: string;
+      wsUrl: string;
+      apiUrl: string;
+      apiKey?: string | null;
+      clearApiKey?: boolean;
+      staleAfterMs: number;
+      pollIntervalMs: number;
+      fieldMapping: Partial<GlobalFieldMapping>;
+    },
+    actor: string
+  ): void {
+    const existing = this.db
+      .prepare('SELECT api_key_enc FROM global_feed_config WHERE id = 1')
+      .get() as {api_key_enc?: string} | undefined;
+    let apiKeyEnc = String(existing?.api_key_enc || '');
+    if (input.clearApiKey) {
+      apiKeyEnc = '';
+    } else if (typeof input.apiKey === 'string' && input.apiKey.trim()) {
+      apiKeyEnc = encryptSecret(input.apiKey.trim());
+    }
+    const mergedMapping: GlobalFieldMapping = {
+      ...DEFAULT_GLOBAL_FIELD_MAPPING,
+      ...input.fieldMapping,
+    };
+    const now = nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO global_feed_config (
+          id, source_origin, ws_url, api_url, api_key_enc, stale_after_ms,
+          poll_interval_ms, field_mapping_json, updated_by, updated_at
+        ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          source_origin = excluded.source_origin,
+          ws_url = excluded.ws_url,
+          api_url = excluded.api_url,
+          api_key_enc = excluded.api_key_enc,
+          stale_after_ms = excluded.stale_after_ms,
+          poll_interval_ms = excluded.poll_interval_ms,
+          field_mapping_json = excluded.field_mapping_json,
+          updated_by = excluded.updated_by,
+          updated_at = excluded.updated_at`
+      )
+      .run(
+        input.sourceOrigin,
+        input.wsUrl,
+        input.apiUrl,
+        apiKeyEnc,
+        Math.max(1000, Math.floor(input.staleAfterMs)),
+        Math.max(500, Math.floor(input.pollIntervalMs)),
+        JSON.stringify(mergedMapping),
+        actor,
+        now
+      );
+    this.logAudit(
+      actor,
+      'global_feed_config_saved',
+      'global_reader',
+      `Source=${input.sourceOrigin}, ws=${input.wsUrl ? 'configured' : 'none'}, api=${input.apiUrl ? 'configured' : 'none'}, apiKey=${apiKeyEnc ? 'set' : 'none'}, staleMs=${input.staleAfterMs}`
+    );
   }
 }

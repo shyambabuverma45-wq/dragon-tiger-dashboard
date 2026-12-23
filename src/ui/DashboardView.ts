@@ -32,6 +32,10 @@ import {createSupervisorCard, type SupervisorCardController} from './SupervisorC
 import type {SetupUserPublic} from '../setup/types.ts';
 import {SetupClient} from './setupClient.ts';
 import {createApiInspectorPanel, type ApiInspectorController} from './ApiInspectorPanel.ts';
+import {
+  createGlobalGodModeCard,
+  type GlobalGodModeCardController,
+} from './GlobalGodModeCard.ts';
 
 export interface DashboardCallbacks {
   onEnterSimulator: () => void;
@@ -42,7 +46,7 @@ export interface DashboardCallbacks {
   onLogout?: () => void | Promise<void>;
 }
 
-type TabId = 'setup' | 'settings' | 'audit' | 'history' | 'rtp' | 'live' | 'learn' | 'agent' | 'health' | 'inspector';
+type TabId = 'godmode' | 'setup' | 'settings' | 'audit' | 'history' | 'rtp' | 'live' | 'learn' | 'agent' | 'health' | 'inspector';
 
 export class DashboardView {
   private root: HTMLElement;
@@ -76,6 +80,7 @@ export class DashboardView {
   private supervisorCard!: SupervisorCardController;
   private pwaController!: PwaController;
   private inspectorPanel!: ApiInspectorController;
+  private godModeCard!: GlobalGodModeCardController;
 
   private tabBtns = new Map<TabId, HTMLButtonElement>();
   private tabPanels = new Map<TabId, HTMLElement>();
@@ -132,6 +137,7 @@ export class DashboardView {
           </div>
           <div class="desk-secondary">
             <nav class="tabs-bar" role="tablist" aria-label="Desk views">
+              <button type="button" class="tab-btn" role="tab" data-tab-btn="godmode">GOD MODE</button>
               <button type="button" class="tab-btn" role="tab" data-tab-btn="setup">Setup</button>
               <button type="button" class="tab-btn" role="tab" data-tab-btn="settings">Settings</button>
               <button type="button" class="tab-btn" role="tab" data-tab-btn="audit">Audit Log</button>
@@ -143,6 +149,7 @@ export class DashboardView {
               <button type="button" class="tab-btn" role="tab" data-tab-btn="health">System Health</button>
               <button type="button" class="tab-btn" role="tab" data-tab-btn="inspector">API Inspector</button>
             </nav>
+            <section class="panel-card hidden" role="tabpanel" data-tab-panel="godmode"></section>
             <section class="panel-card hidden" role="tabpanel" data-tab-panel="setup"></section>
             <section class="panel-card hidden" role="tabpanel" data-tab-panel="settings"></section>
             <section class="panel-card hidden" role="tabpanel" data-tab-panel="audit"></section>
@@ -247,7 +254,7 @@ export class DashboardView {
     this.cardReveal = createCardReveal(m('cardReveal'));
     this.sideBetPanel = createSideBetPanel(m('sideBetPanel'), this.engine);
 
-    const tabs: TabId[] = ['setup', 'settings', 'audit', 'history', 'rtp', 'live', 'learn', 'agent', 'health', 'inspector'];
+    const tabs: TabId[] = ['godmode', 'setup', 'settings', 'audit', 'history', 'rtp', 'live', 'learn', 'agent', 'health', 'inspector'];
     for (let i = 0; i < tabs.length; i++) {
       const id = tabs[i];
       const btn = this.root.querySelector<HTMLButtonElement>(`[data-tab-btn="${id}"]`)!;
@@ -310,6 +317,13 @@ export class DashboardView {
     this.healthPanel = createHealthDashboard(this.tabPanels.get('health')!);
     this.inspectorPanel = createApiInspectorPanel();
     this.inspectorPanel.mount(this.tabPanels.get('inspector')!);
+    this.godModeCard = createGlobalGodModeCard(this.tabPanels.get('godmode')!, {
+      client: this.setupClient,
+      authUser: this.callbacks.authUser ?? null,
+      onGlobalState: (globalState) => {
+        this.engine.ingestGlobalLiveState(globalState);
+      },
+    });
 
     this.floatingAiBtn = this.root.querySelector<HTMLButtonElement>('[data-ref="floatingAiBtn"]')!;
     this.floatingAiDot = this.root.querySelector<HTMLElement>('[data-ref="floatingAiDot"]')!;
@@ -593,6 +607,7 @@ export class DashboardView {
     this.livePanel.dispose();
     this.agentPanel.dispose();
     this.healthPanel.dispose();
+    this.godModeCard.dispose();
     this.supervisorCard.dispose();
     this.pwaController.dispose();
     this.floatingReturnBtn.remove();

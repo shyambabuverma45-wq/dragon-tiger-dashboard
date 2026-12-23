@@ -21,6 +21,7 @@ import {
 } from './bridgeChannel.ts';
 import {buildInstallScript} from './installScript.ts';
 import {ExposureRelayStore} from './exposureRelay.ts';
+import {GlobalFeedService} from './globalFeedService.ts';
 import {AgentOrchestrator} from './orchestrator.ts';
 import {ProjectMemoryStore} from './projectMemory.ts';
 import {providerCircuitMonitor} from './providerResilience.ts';
@@ -42,6 +43,7 @@ export interface AgentServerContext {
   orchestrator: AgentOrchestrator;
   setup: SetupRouterContext;
   exposureRelay: ExposureRelayStore;
+  globalFeed: GlobalFeedService;
 }
 
 const FULLY_FUNCTIONAL_RULES = [
@@ -243,6 +245,10 @@ export function createAgentExpressApp(opts?: {
   const exposureRelay = new ExposureRelayStore({
     dataDir: path.join(workspaceRoot, opts?.dataSubDir || '.agent-data'),
   });
+  const globalFeed = new GlobalFeedService({
+    db: setupDb,
+    allowLoopback: opts?.setupAllowLoopback,
+  });
   setupController.setExternalExposureProvider(() => exposureRelay.getLivePayload());
 
   const app = express();
@@ -412,10 +418,109 @@ export function createAgentExpressApp(opts?: {
     }
     const live = exposureRelay.getLivePayload();
     setupController.onExternalExposurePushed(live);
+    // Only forward to GOD MODE Global Reader when the sender explicitly certifies scope === 'global_aggregate'.
+    let globalIngest: {accepted: boolean; reason: string} | null = null;
+    if (
+      req.body &&
+      typeof req.body === 'object' &&
+      String((req.body as Record<string, unknown>).scope ?? '').trim().toLowerCase() === 'global_aggregate'
+    ) {
+      const g = globalFeed.ingestRelayPayload(req.body, pushedBy);
+      globalIngest = {accepted: g.accepted, reason: g.reason};
+    }
     res.json({
       ok: true,
       live,
+      ...(globalIngest ? {globalIngest} : {}),
     });
+  });
+
+  // GOD MODE – UP365 Global Dragon Tiger Live Total Reader routes
+  app.get('/api/global/state', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(globalFeed.getFullPayload());
+  });
+
+  app.get('/api/global/history', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const rawLimit = Number(req.query.limit ?? 50);
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.floor(rawLimit))) : 50;
+    res.json({
+      ok: true,
+      history: globalFeed.getHistory(limit),
+    });
+  });
+
+  app.post('/api/global/inspect', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const originCheck = validateSessionOrigin(req);
+    const sess = getAuthenticatedSetupOperator(req);
+    const csrf = req.get('x-csrf-token')?.trim() || '';
+    if (!originCheck.ok || !sess || !csrf || csrf !== sess.csrfToken) {
+      res.status(401).json({
+        error: 'Authenticated Setup Center operator session + CSRF token required.',
+        code: 'GLOBAL_AUTH_REQUIRED',
+      });
+      return;
+    }
+    const targetUrl =
+      req.body && typeof req.body === 'object' && typeof (req.body as Record<string, unknown>).targetUrl === 'string'
+        ? String((req.body as Record<string, unknown>).targetUrl)
+        : undefined;
+    const inspection = await globalFeed.inspectSource(targetUrl, sess.user.username);
+    res.json({ok: true, inspection, state: globalFeed.getState()});
+  });
+
+  app.post('/api/global/config', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const originCheck = validateSessionOrigin(req);
+    const sess = getSetupSession(req);
+    const csrf = req.get('x-csrf-token')?.trim() || '';
+    if (!originCheck.ok || !sess || sess.user.role !== 'master_admin' || !csrf || csrf !== sess.csrfToken) {
+      res.status(403).json({
+        error: 'Master Admin session + CSRF token required to update global feed config.',
+        code: 'GLOBAL_ADMIN_REQUIRED',
+      });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const saved = globalFeed.saveConfigAndReconnect(
+      {
+        sourceOrigin: typeof body.sourceOrigin === 'string' ? body.sourceOrigin : undefined,
+        wsUrl: typeof body.wsUrl === 'string' ? body.wsUrl : undefined,
+        apiUrl: typeof body.apiUrl === 'string' ? body.apiUrl : undefined,
+        apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
+        clearApiKey: body.clearApiKey === true,
+        staleAfterMs: typeof body.staleAfterMs === 'number' ? body.staleAfterMs : undefined,
+        pollIntervalMs: typeof body.pollIntervalMs === 'number' ? body.pollIntervalMs : undefined,
+        fieldMapping:
+          body.fieldMapping && typeof body.fieldMapping === 'object'
+            ? (body.fieldMapping as Record<string, string>)
+            : undefined,
+      },
+      sess.user.username
+    );
+    if (!saved.ok) {
+      res.status(400).json({ok: false, error: saved.error});
+      return;
+    }
+    res.json(globalFeed.getFullPayload());
+  });
+
+  app.post('/api/global/disconnect', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const originCheck = validateSessionOrigin(req);
+    const sess = getAuthenticatedSetupOperator(req);
+    const csrf = req.get('x-csrf-token')?.trim() || '';
+    if (!originCheck.ok || !sess || !csrf || csrf !== sess.csrfToken) {
+      res.status(401).json({
+        error: 'Authenticated Setup Center operator session + CSRF token required.',
+        code: 'GLOBAL_AUTH_REQUIRED',
+      });
+      return;
+    }
+    globalFeed.disconnect(sess.user.username);
+    res.json(globalFeed.getFullPayload());
   });
 
   const serveInstallUserscript = (req: Request, res: Response) => {
@@ -1147,7 +1252,7 @@ export function createAgentExpressApp(opts?: {
     res.status(404).end();
   });
 
-  return {app, memory, bridge, tools, tasks, orchestrator, setup, exposureRelay};
+  return {app, memory, bridge, tools, tasks, orchestrator, setup, exposureRelay, globalFeed};
 }
 
 function resolveServerPort(explicitPort?: number): number {
@@ -1191,7 +1296,7 @@ export async function startAgentServer(port?: number): Promise<void> {
 
   const listenPort = resolveServerPort(port);
   const workspaceRoot = process.cwd();
-  const {app, setup} = createAgentExpressApp({workspaceRoot});
+  const {app, setup, globalFeed} = createAgentExpressApp({workspaceRoot});
 
   const rawMysqlUrl = process.env.MYSQL_URL?.trim();
   if (rawMysqlUrl) {
@@ -1238,10 +1343,12 @@ export async function startAgentServer(port?: number): Promise<void> {
     cors: allowedOrigins.length > 0 ? {origin: allowedOrigins, credentials: true} : undefined,
   });
   setup.controller.attachSocketServer(io);
+  globalFeed.attachSocketServer(io);
+  globalFeed.start();
   setup.setSocketReady(true);
-
   io.on('connection', (socket) => {
     socket.emit('setup:live_strip', setup.controller.getLiveStrip());
+    socket.emit('global:live_state', globalFeed.getFullPayload());
   });
 
   const distIndexPath = path.join(workspaceRoot, 'dist/index.html');

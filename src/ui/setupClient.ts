@@ -459,6 +459,96 @@ export class SetupClient {
     }
   }
 
+  onGlobalLiveState(handler: (payload: unknown) => void): () => void {
+    try {
+      if (!this.socket) {
+        const envBase =
+          typeof import.meta !== 'undefined' && import.meta.env
+            ? (import.meta.env as Record<string, string | undefined>).VITE_AGENT_API_BASE
+            : '';
+        const base = normalizeWizardApiBase(this.apiBase ?? envBase);
+        const socketOpts = {
+          path: '/socket.io/',
+          withCredentials: true,
+          transports: ['websocket', 'polling'],
+        };
+        this.socket = base ? io(base, socketOpts) : io(socketOpts);
+      }
+      this.socket.on('global:live_state', handler);
+      return () => {
+        this.socket?.off('global:live_state', handler);
+      };
+    } catch {
+      return () => {};
+    }
+  }
+
+  private async globalRequest<T>(
+    subPath: string,
+    opts?: {method?: string; body?: unknown}
+  ): Promise<T> {
+    const method = opts?.method ?? 'GET';
+    const headers: Record<string, string> = {
+      'X-Requested-With': 'dt-setup-spa',
+    };
+    if (method !== 'GET' && method !== 'HEAD') {
+      headers['Content-Type'] = 'application/json';
+      if (this.csrfToken) {
+        headers['X-CSRF-Token'] = this.csrfToken;
+      }
+    }
+    const res = await fetch(this.url(`/api/global${subPath}`), {
+      method,
+      credentials: 'include',
+      cache: 'no-store',
+      headers,
+      body: opts?.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    });
+    const text = await res.text();
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    } catch {
+      parsed = {};
+    }
+    if (!res.ok) {
+      throw new SetupApiError(
+        typeof parsed.error === 'string' ? parsed.error : `Request failed (HTTP ${res.status})`,
+        res.status
+      );
+    }
+    return parsed as unknown as T;
+  }
+
+  getGlobalState<T = unknown>(): Promise<T> {
+    return this.globalRequest<T>('/state');
+  }
+
+  getGlobalHistory<T = unknown>(limit = 25): Promise<T> {
+    return this.globalRequest<T>(`/history?limit=${encodeURIComponent(String(limit))}`);
+  }
+
+  inspectGlobalSource<T = unknown>(targetUrl?: string): Promise<T> {
+    return this.globalRequest<T>('/inspect', {
+      method: 'POST',
+      body: targetUrl ? {targetUrl} : {},
+    });
+  }
+
+  saveGlobalConfig<T = unknown>(payload: Record<string, unknown>): Promise<T> {
+    return this.globalRequest<T>('/config', {
+      method: 'POST',
+      body: payload,
+    });
+  }
+
+  disconnectGlobalFeed<T = unknown>(): Promise<T> {
+    return this.globalRequest<T>('/disconnect', {
+      method: 'POST',
+      body: {},
+    });
+  }
+
   disconnectSocket(): void {
     this.socket?.disconnect();
     this.socket = null;

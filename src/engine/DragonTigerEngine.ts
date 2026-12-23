@@ -1936,6 +1936,49 @@ export class DragonTigerEngine {
     return true;
   }
 
+  /**
+   * Feeds verified global_aggregate live totals into the existing Exposure/Lowest strategy engine.
+   * Strict isolation: ignored in SIMULATION mode, ignored when stale/unavailable/personal.
+   * Never disables Dry-Run or enables the bot automatically.
+   */
+  ingestGlobalLiveState(globalState: {
+    scope?: string;
+    hasGlobalTotals?: boolean;
+    stale?: boolean;
+    roundId?: string | null;
+    countdown?: number | null;
+    dragonTotal?: number | null;
+    tigerTotal?: number | null;
+    tieTotal?: number | null;
+    lastUpdateMs?: number | null;
+  }): boolean {
+    if (this.mode !== 'LIVE') {
+      return false;
+    }
+    if (
+      !globalState ||
+      globalState.scope !== 'global_aggregate' ||
+      !globalState.hasGlobalTotals ||
+      globalState.stale ||
+      typeof globalState.dragonTotal !== 'number' ||
+      typeof globalState.tigerTotal !== 'number' ||
+      !Number.isFinite(globalState.dragonTotal) ||
+      !Number.isFinite(globalState.tigerTotal)
+    ) {
+      return false;
+    }
+    return this.ingestExposureApiSnapshot({
+      ok: true,
+      hasTotals: true,
+      roundId: globalState.roundId ?? undefined,
+      timer: typeof globalState.countdown === 'number' ? globalState.countdown : undefined,
+      dragonTotal: globalState.dragonTotal,
+      tigerTotal: globalState.tigerTotal,
+      tieTotal: typeof globalState.tieTotal === 'number' ? globalState.tieTotal : 0,
+      updatedAt: typeof globalState.lastUpdateMs === 'number' ? globalState.lastUpdateMs : Date.now(),
+    });
+  }
+
   pingLiveBridge(): {sent: boolean; ts: number} {
     const ts = Date.now();
     if (!this.liveOrigin || !this.isOpenWindow(this.liveSource)) {
